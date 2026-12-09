@@ -292,19 +292,20 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad * 2, pad, pad)
         }
-    val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
-            addView(TextView(this@MainActivity).apply {
-                text = APP_DISPLAY_NAME
-                textSize = 24f
-                setTextColor(Color.parseColor("#0D47A1"))
-                setTypeface(null, Typeface.BOLD)
-            })
-            addView(TextView(this@MainActivity).apply {
-                text = APP_DISPLAY_NAME
-                textSize = 24f
-                setTextColor(Color.parseColor("#0D47A1"))
-                setTypeface(null, Typeface.BOLD)
-            })
+val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
+         addView(TextView(this@MainActivity).apply {
+             text = APP_DISPLAY_NAME
+             textSize = 24f
+             setTextColor(Color.parseColor("#0D47A1"))
+             setTypeface(null, Typeface.BOLD)
+         })
+         // DELETE THIS SECOND DUPLICATE BLOCK:
+         addView(TextView(this@MainActivity).apply {
+             text = APP_DISPLAY_NAME
+             textSize = 24f
+             setTextColor(Color.parseColor("#0D47A1"))
+             setTypeface(null, Typeface.BOLD)
+         })
             addView(TextView(this@MainActivity).apply {
                 text = "Register your phone with 4-digit auto-verification. Once registered, your phone & passcode stay saved."
                 setTextColor(Color.parseColor("#455A64"))
