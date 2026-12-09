@@ -65,7 +65,7 @@ class MainActivity : Activity() {
 
     companion object {
         const val APP_DISPLAY_NAME = "Ethio Hub / ኢትዮ ሃብ"
-        const val APP_VERSION = "1.3"
+        const val APP_VERSION = "1.4"
         const val SYNC_URL = "https://script.google.com/macros/s/AKfycbzNXYnTigkqHo1Y0S8_S3fC4ixvlspH_Irsp3-wPU6VNo8uM-v9TkfcSPN8KiHp993d/exec"
         const val SYNC_TOKEN = "derese-8472-xk29-sync"
         const val SCRIPT_URL = SYNC_URL
@@ -110,6 +110,10 @@ class MainActivity : Activity() {
     private lateinit var myTicketsText: TextView
 
     // Tab 2: Private Online Equb Views
+    private lateinit var eqSubBtn0: Button
+    private lateinit var eqSubBtn1: Button
+    private lateinit var eqSubBtn2: Button
+    private lateinit var eqSubBtn3: Button
     private lateinit var equbManagerSub: LinearLayout
     private lateinit var equbAbalSub: LinearLayout
     private lateinit var equbListSub: LinearLayout
@@ -139,11 +143,12 @@ class MainActivity : Activity() {
     private lateinit var pendingOrdersContainer: LinearLayout
     private lateinit var pendingPostsContainer: LinearLayout
     private lateinit var deletableItemsContainer: LinearLayout
+    private lateinit var customersListContainer: LinearLayout
     private lateinit var deviceInput: EditText
     private lateinit var syncStatusText: TextView
     private val handler = Handler(Looper.getMainLooper())
 
-    // App State & Settings
+    // App State & Fast Cache
     private var currentUserName = ""
     private var currentUserPhone = ""
     private var receiverPhone = RECEIVER_TELEBIRR
@@ -152,6 +157,8 @@ class MainActivity : Activity() {
     private var lastTapMs = 0L
     private var currentTabIndex = 0
     private var autoRefreshEnabled = true
+    private var cachedLotteryResponse: JSONObject? = null
+    private var cachedEqubResponse: JSONObject? = null
 
     private val autoRefreshRunnable = object : Runnable {
         override fun run() {
@@ -357,7 +364,7 @@ class MainActivity : Activity() {
         setupToolbarMenu()
         mainContainer.addView(topToolbar)
 
-        // 2-Tab Navigation Bar (Lottery & Equb)
+        // Fast One-Click 2-Tab Navigation Bar (Lottery & Equb)
         val navBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.WHITE)
@@ -388,7 +395,7 @@ class MainActivity : Activity() {
         lotteryPage = ScrollView(this).apply { addView(lotBox) }
         swipeLottery = SwipeRefreshLayout(this).apply {
             addView(lotteryPage)
-            setOnRefreshListener { loadLotteryItems(); isRefreshing = false }
+            setOnRefreshListener { loadLotteryItems(forceNetwork = true); isRefreshing = false }
         }
 
         // ---------- TAB 2: PRIVATE ONLINE EQUB ----------
@@ -400,20 +407,25 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         eqBox.addView(TextView(this).apply {
-            text = "Only visible to the Equb Manager and registered member phone numbers."
+            text = "Visible to the Equb Manager and registered member phone numbers."
             setTextColor(Color.parseColor("#546E7A"))
             setPadding(0, 2, 0, 8)
         })
 
         val eqSubNav = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val eqSubRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        eqSubRow.addView(makeTabPill("Manager", "#1565C0") { switchEqubSubTab(0) })
-        eqSubRow.addView(makeTabPill("Add Abal", "#0277BD") { switchEqubSubTab(1) })
-        eqSubRow.addView(makeTabPill("My Equbs", "#00838F") { switchEqubSubTab(2) })
-        eqSubRow.addView(makeTabPill("Shuffle", "#2E7D32") { switchEqubSubTab(3) })
+        eqSubBtn0 = makeTabPill("Manager", "#1565C0") { switchEqubSubTab(0) }
+        eqSubBtn1 = makeTabPill("Add Abal", "#0277BD") { switchEqubSubTab(1) }
+        eqSubBtn2 = makeTabPill("My Equbs", "#00838F") { switchEqubSubTab(2) }
+        eqSubBtn3 = makeTabPill("Shuffle", "#2E7D32") { switchEqubSubTab(3) }
+        eqSubRow.addView(eqSubBtn0)
+        eqSubRow.addView(eqSubBtn1)
+        eqSubRow.addView(eqSubBtn2)
+        eqSubRow.addView(eqSubBtn3)
         eqSubNav.addView(eqSubRow)
         eqBox.addView(eqSubNav)
 
+        // Sub 0: Manager Register Group
         equbManagerSub = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 12, 0, 0) }
             addView(TextView(this@MainActivity).apply { text = "Register Equb Manager / ሰብሳቢ መመዝገቢያ"; setTypeface(null, Typeface.BOLD); setTextColor(Color.parseColor("#1565C0")) })
@@ -424,6 +436,7 @@ class MainActivity : Activity() {
             }
             eqDateTimeInput = styledInput("Tap to Pick Auto-Draw Date & Time", InputType.TYPE_CLASS_TEXT).apply {
                 isFocusable = false
+                isClickable = true
                 setOnClickListener { pickDateTime(eqDateTimeInput) }
             }
             addView(eqNameInput)
@@ -434,6 +447,7 @@ class MainActivity : Activity() {
             addView(styledButton("Submit Equb Group (For Approval)", "#1565C0") { registerEqubManager() })
         }
 
+        // Sub 1: Manager Register Abal
         equbAbalSub = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 12, 0, 0) }
@@ -447,18 +461,21 @@ class MainActivity : Activity() {
             addView(styledButton("Add Abal to Equb", "#0277BD") { registerEqubAbal() })
         }
 
+        // Sub 2: My Equbs (All Members by Phone + Posted Winners on Screen)
         equbListSub = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(0, pad, 0, 0) }
-        equbListSub.addView(styledButton("Refresh My Equb Groups", "#00838F") { loadEqubData() })
+        equbListSub.addView(styledButton("Refresh My Equb Groups, Members & Winners", "#00838F") { loadEqubData(forceNetwork = true) })
         equbListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         equbListSub.addView(equbListContainer)
 
+        // Sub 3: Manager Shuffle & Restart Equb Cycle
         equbShuffleSub = makeCard("#FFFFFF", "#C8E6C9", pad).apply {
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 12, 0, 0) }
-            addView(TextView(this@MainActivity).apply { text = "Manager Equb Draw (1 Win per Abal)"; setTypeface(null, Typeface.BOLD); setTextColor(Color.parseColor("#2E7D32")) })
-            shuffleEqubIdInput = styledInput("Enter Equb ID", InputType.TYPE_CLASS_TEXT)
+            addView(TextView(this@MainActivity).apply { text = "Manager Equb Draw & Restart Cycle"; setTypeface(null, Typeface.BOLD); setTextColor(Color.parseColor("#2E7D32")) })
+            shuffleEqubIdInput = styledInput("Enter Equb ID (e.g. EQB-12345)", InputType.TYPE_CLASS_TEXT)
             addView(shuffleEqubIdInput)
             addView(styledButton("Shuffle & Draw Equb Winner Now", "#2E7D32") { shuffleEqubNow() })
+            addView(styledButton("Restart Equb Again (Requires Admin Approval)", "#EF6C00") { requestRestartEqub() })
             equbWinnerText = TextView(this@MainActivity).apply { setPadding(0, pad, 0, 0); setTextColor(Color.parseColor("#1B5E20")); setTypeface(null, Typeface.BOLD) }
             addView(equbWinnerText)
         }
@@ -471,7 +488,7 @@ class MainActivity : Activity() {
         swipeEqub = SwipeRefreshLayout(this).apply {
             visibility = View.GONE
             addView(equbPage)
-            setOnRefreshListener { loadEqubData(); isRefreshing = false }
+            setOnRefreshListener { loadEqubData(forceNetwork = true); isRefreshing = false }
         }
 
         mainContainer.addView(swipeLottery, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -485,6 +502,7 @@ class MainActivity : Activity() {
         adminBox.addView(styledButton("← Back to Ethio Hub App", "#37474F") {
             adminScroll.visibility = View.GONE
             mainContainer.visibility = View.VISIBLE
+            refreshAllTabsAndBadges()
         })
 
         // 1. Add Lottery Item
@@ -527,20 +545,25 @@ class MainActivity : Activity() {
         pendingOrdersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         adminBox.addView(pendingOrdersContainer)
 
-        // 4. Pending Equb Groups
-        adminBox.addView(TextView(this).apply { text = "4. Pending Equb Groups"; setTypeface(null, Typeface.BOLD); setPadding(0, 14, 0, 6) })
+        // 4. Pending Equb Groups & Equb Restart Approvals
+        adminBox.addView(TextView(this).apply { text = "4. Pending Equb Groups & Restart Requests"; setTypeface(null, Typeface.BOLD); setPadding(0, 14, 0, 6) })
         pendingPostsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         adminBox.addView(pendingPostsContainer)
 
         // 5. All Active Items (Delete)
-        adminBox.addView(TextView(this).apply { text = "5. All Active Items (Delete)"; setTypeface(null, Typeface.BOLD); setPadding(0, 14, 0, 6) })
+        adminBox.addView(TextView(this).apply { text = "5. All Active Lottery & Equb Items (Delete)"; setTypeface(null, Typeface.BOLD); setPadding(0, 14, 0, 6) })
         deletableItemsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         adminBox.addView(deletableItemsContainer)
 
-        // 6. Device Sync Controls
+        // 6. Registered Customers (Delete Customer)
+        adminBox.addView(TextView(this).apply { text = "6. Registered Customers (Delete Customer)"; setTypeface(null, Typeface.BOLD); setPadding(0, 14, 0, 6) })
+        customersListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        adminBox.addView(customersListContainer)
+
+        // 7. Device Sync Controls
         adminBox.addView(makeCard("#FFFFFF", "#CFD8DC", pad).apply {
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 14, 0, 0) }
-            addView(TextView(this@MainActivity).apply { text = "6. Device Diagnostics & Sync"; setTypeface(null, Typeface.BOLD) })
+            addView(TextView(this@MainActivity).apply { text = "7. Device Diagnostics & Sync"; setTypeface(null, Typeface.BOLD) })
             deviceInput = styledInput("Device Label", InputType.TYPE_CLASS_TEXT).apply {
                 setText(prefs.getString("device_label", defaultDeviceName()))
             }
@@ -568,6 +591,17 @@ class MainActivity : Activity() {
         val savedName = prefs.getString("saved_reg_name", "") ?: ""
         if (savedPhone.length >= 10 && savedName.isNotEmpty()) {
             enterMainApp(savedName, savedPhone)
+        }
+    }
+
+    // ==================== AUTO-CLEAR INPUTS HELPER ====================
+    private fun clearAndReady(vararg fields: EditText) {
+        for (i in fields.indices) {
+            fields[i].setText("")
+            fields[i].error = null
+        }
+        if (fields.isNotEmpty()) {
+            fields[0].requestFocus()
         }
     }
 
@@ -639,6 +673,8 @@ class MainActivity : Activity() {
 
         expectedOtpCode = (1000..9999).random().toString()
         authOtpRow.visibility = View.VISIBLE
+        authOtpInput.setText("")
+        authOtpInput.requestFocus()
         authStatusText.setTextColor(Color.parseColor("#1565C0"))
         authStatusText.text = "Sending 4-digit SMS verification code to $phone..."
 
@@ -696,6 +732,8 @@ class MainActivity : Activity() {
         }
         postJson(payload) { res ->
             if (res.optBoolean("ok")) {
+                clearAndReady(authNameInput, authPhoneInput, authPassInput, authOtpInput)
+                authOtpRow.visibility = View.GONE
                 saveUserSession(name, phone, pass)
                 enterMainApp(name, phone)
             } else {
@@ -722,6 +760,8 @@ class MainActivity : Activity() {
             if (res.optBoolean("ok")) {
                 val u = res.optJSONObject("user")
                 val fullName = u?.optString("full_name") ?: "Member"
+                clearAndReady(authNameInput, authPhoneInput, authPassInput, authOtpInput)
+                authStatusText.text = ""
                 saveUserSession(fullName, phone, pass)
                 enterMainApp(fullName, phone)
             } else {
@@ -744,9 +784,12 @@ class MainActivity : Activity() {
             .remove("saved_reg_phone")
             .remove("saved_reg_pass")
             .apply()
+        cachedLotteryResponse = null
+        cachedEqubResponse = null
         mainContainer.visibility = View.GONE
         adminScroll.visibility = View.GONE
         authScroll.visibility = View.VISIBLE
+        clearAndReady(authNameInput, authPhoneInput, authPassInput, authOtpInput)
     }
 
     private fun enterMainApp(name: String, phone: String) {
@@ -757,21 +800,29 @@ class MainActivity : Activity() {
         authScroll.visibility = View.GONE
         mainContainer.visibility = View.VISIBLE
 
+        switchMainTab(0)
         refreshAllTabsAndBadges()
         syncDeviceTelemetry()
         handler.removeCallbacks(autoRefreshRunnable)
         handler.postDelayed(autoRefreshRunnable, 60_000L)
     }
 
-    // ==================== NAVIGATION & 2-TAB SWITCHING ====================
+    // ==================== FAST ONE-CLICK NAVIGATION ====================
     private fun switchMainTab(index: Int) {
         currentTabIndex = index
         swipeLottery.visibility = if (index == 0) View.VISIBLE else View.GONE
         swipeEqub.visibility = if (index == 1) View.VISIBLE else View.GONE
 
-        when (index) {
-            0 -> loadLotteryItems()
-            1 -> loadEqubData()
+        // Instant visual feedback on active tab pill
+        tabBtnLottery.alpha = if (index == 0) 1.0f else 0.72f
+        tabBtnEqub.alpha = if (index == 1) 1.0f else 0.72f
+
+        if (index == 0) {
+            cachedLotteryResponse?.let { renderLotteryItems(it) }
+            loadLotteryItems(forceNetwork = true)
+        } else {
+            cachedEqubResponse?.let { renderEqubData(it) }
+            loadEqubData(forceNetwork = true)
         }
     }
 
@@ -780,7 +831,21 @@ class MainActivity : Activity() {
         equbAbalSub.visibility = if (sub == 1) View.VISIBLE else View.GONE
         equbListSub.visibility = if (sub == 2) View.VISIBLE else View.GONE
         equbShuffleSub.visibility = if (sub == 3) View.VISIBLE else View.GONE
-        if (sub == 2) loadEqubData()
+
+        eqSubBtn0.alpha = if (sub == 0) 1.0f else 0.72f
+        eqSubBtn1.alpha = if (sub == 1) 1.0f else 0.72f
+        eqSubBtn2.alpha = if (sub == 2) 1.0f else 0.72f
+        eqSubBtn3.alpha = if (sub == 3) 1.0f else 0.72f
+
+        when (sub) {
+            0 -> eqNameInput.requestFocus()
+            1 -> abalEqubIdInput.requestFocus()
+            2 -> {
+                cachedEqubResponse?.let { renderEqubData(it) }
+                loadEqubData(forceNetwork = true)
+            }
+            3 -> shuffleEqubIdInput.requestFocus()
+        }
     }
 
     private fun refreshAllTabsAndBadges() {
@@ -791,81 +856,92 @@ class MainActivity : Activity() {
                 tabBtnEqub.text = "Equb (${c.optInt("equb")})"
             }
         }
-        switchMainTab(currentTabIndex)
+        if (currentTabIndex == 0) {
+            loadLotteryItems(forceNetwork = true)
+        } else {
+            loadEqubData(forceNetwork = true)
+        }
     }
 
     // ==================== TAB 1: LOTTERY LOGIC ====================
-    private fun loadLotteryItems() {
+    private fun loadLotteryItems(forceNetwork: Boolean = false) {
+        if (!forceNetwork && cachedLotteryResponse != null) {
+            renderLotteryItems(cachedLotteryResponse!!)
+        }
         getJson("?action=list_items") { res ->
             if (!res.optBoolean("ok")) return@getJson
-            receiverPhone = res.optString("receiver_phone", RECEIVER_TELEBIRR)
-            lotteryStatusBanner.text = "Telebirr Payment Number: $receiverPhone (Tap to copy)"
-            lotteryStatusBanner.setOnClickListener { copyText(receiverPhone) }
+            cachedLotteryResponse = res
+            renderLotteryItems(res)
+        }
+    }
 
-            lotteryItemsContainer.removeAllViews()
-            val arr = res.optJSONArray("items") ?: JSONArray()
-            for (i in 0 until arr.length()) {
-                val item = arr.getJSONObject(i)
-                val id = item.optInt("id")
-                val title = item.optString("title")
-                val price = item.optInt("price")
-                val maxT = item.optInt("max_tickets")
-                val soldT = item.optInt("sold_tickets")
-                val status = item.optString("status")
+    private fun renderLotteryItems(res: JSONObject) {
+        receiverPhone = res.optString("receiver_phone", RECEIVER_TELEBIRR)
+        lotteryStatusBanner.text = "Telebirr Payment Number: $receiverPhone (Tap to copy)"
+        lotteryStatusBanner.setOnClickListener { copyText(receiverPhone) }
 
-                val card = makeCard("#FFFFFF", "#C8E6C9", dp(12)).apply {
-                    layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(10)) }
+        lotteryItemsContainer.removeAllViews()
+        val arr = res.optJSONArray("items") ?: JSONArray()
+        for (i in 0 until arr.length()) {
+            val item = arr.getJSONObject(i)
+            val id = item.optInt("id")
+            val title = item.optString("title")
+            val price = item.optInt("price")
+            val maxT = item.optInt("max_tickets")
+            val soldT = item.optInt("sold_tickets")
+            val status = item.optString("status")
+
+            val card = makeCard("#FFFFFF", "#C8E6C9", dp(12)).apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(10)) }
+                addView(TextView(this@MainActivity).apply {
+                    text = "#$id • $title"
+                    textSize = 17f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#1B5E20"))
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "Ticket Price: $price Birr | Sold: $soldT / $maxT | Status: $status"
+                    setPadding(0, 4, 0, 6)
+                })
+                renderPhotoArrayStrip(this, item.optString("item_photos", "[]"))
+
+                if (status == "OPEN") {
+                    val qtyInput = styledInput("Number of Tickets (e.g. 2)", InputType.TYPE_CLASS_NUMBER)
+                    val txInput = styledInput("Telebirr Transaction ID (e.g. BBE4829X)", InputType.TYPE_CLASS_TEXT)
+                    addView(qtyInput)
+                    addView(txInput)
+                    addView(styledButton("Buy Ticket ($price Birr each)", "#2E7D32") {
+                        val qty = qtyInput.text.toString().toIntOrNull() ?: 0
+                        val tx = txInput.text.toString().trim()
+                        if (qty < 1 || tx.isEmpty()) {
+                            toast("Enter ticket quantity and Telebirr Tx ID")
+                            return@styledButton
+                        }
+                        postJson(JSONObject().apply {
+                            put("action", "submit_order")
+                            put("item_id", id)
+                            put("full_name", currentUserName)
+                            put("phone", currentUserPhone)
+                            put("qty", qty)
+                            put("tx_id", tx)
+                        }) { r ->
+                            if (r.optBoolean("ok")) {
+                                toast("Order submitted! Ready for next ticket.")
+                                clearAndReady(qtyInput, txInput)
+                            } else {
+                                toast(r.optString("error", "Order failed"))
+                            }
+                        }
+                    })
+                } else {
                     addView(TextView(this@MainActivity).apply {
-                        text = "#$id • $title"
-                        textSize = 17f
+                        text = "🏆 WINNER: ${item.optString("winner_name")} (Ticket #${item.optString("winning_ticket")}) • ${item.optString("winner_phone_masked")}"
+                        setTextColor(Color.parseColor("#E65100"))
                         setTypeface(null, Typeface.BOLD)
-                        setTextColor(Color.parseColor("#1B5E20"))
                     })
-                    addView(TextView(this@MainActivity).apply {
-                        text = "Ticket Price: $price Birr | Sold: $soldT / $maxT | Status: $status"
-                        setPadding(0, 4, 0, 6)
-                    })
-                    renderPhotoArrayStrip(this, item.optString("item_photos", "[]"))
-
-                    if (status == "OPEN") {
-                        val qtyInput = styledInput("Number of Tickets (e.g. 2)", InputType.TYPE_CLASS_NUMBER)
-                        val txInput = styledInput("Telebirr Transaction ID (e.g. BBE4829X)", InputType.TYPE_CLASS_TEXT)
-                        addView(qtyInput)
-                        addView(txInput)
-                        addView(styledButton("Buy Ticket ($price Birr each)", "#2E7D32") {
-                            val qty = qtyInput.text.toString().toIntOrNull() ?: 0
-                            val tx = txInput.text.toString().trim()
-                            if (qty < 1 || tx.isEmpty()) {
-                                toast("Enter ticket quantity and Telebirr Tx ID")
-                                return@styledButton
-                            }
-                            postJson(JSONObject().apply {
-                                put("action", "submit_order")
-                                put("item_id", id)
-                                put("full_name", currentUserName)
-                                put("phone", currentUserPhone)
-                                put("qty", qty)
-                                put("tx_id", tx)
-                            }) { r ->
-                                if (r.optBoolean("ok")) {
-                                    toast("Order submitted! Awaiting Admin verification.")
-                                    qtyInput.setText("")
-                                    txInput.setText("")
-                                } else {
-                                    toast(r.optString("error", "Order failed"))
-                                }
-                            }
-                        })
-                    } else {
-                        addView(TextView(this@MainActivity).apply {
-                            text = "🏆 WINNER: ${item.optString("winner_name")} (Ticket #${item.optString("winning_ticket")}) • ${item.optString("winner_phone_masked")}"
-                            setTextColor(Color.parseColor("#E65100"))
-                            setTypeface(null, Typeface.BOLD)
-                        })
-                    }
                 }
-                lotteryItemsContainer.addView(card)
             }
+            lotteryItemsContainer.addView(card)
         }
     }
 
@@ -885,21 +961,26 @@ class MainActivity : Activity() {
         }
     }
 
-    // ==================== TAB 2: EQUB LOGIC ====================
+    // ==================== TAB 2: EQUB LOGIC (ALL MEMBERS + WINNERS ON SCREEN + RESTART) ====================
     private fun registerEqubManager() {
+        val eqName = eqNameInput.text.toString().trim()
+        val amount = eqAmountInput.text.toString().toIntOrNull() ?: 0
+        val drawAt = eqDateTimeInput.text.toString().trim()
+
         postJson(JSONObject().apply {
             put("action", "register_equb_manager")
-            put("equb_name", eqNameInput.text.toString().trim())
+            put("equb_name", eqName)
             put("manager_name", currentUserName)
             put("manager_phone", currentUserPhone)
-            put("amount_birr", eqAmountInput.text.toString().toIntOrNull() ?: 0)
+            put("amount_birr", amount)
             put("frequency", eqFreqSpinner.selectedItem.toString())
-            put("next_draw_at", eqDateTimeInput.text.toString().trim())
+            put("next_draw_at", drawAt)
         }) { res ->
             if (res.optBoolean("ok")) {
-                toast("Equb created! ID: ${res.optString("equb_id")} (${res.optString("approval_status")})")
-                eqNameInput.setText("")
-                eqAmountInput.setText("")
+                val newId = res.optString("equb_id")
+                toast("Equb created! ID: $newId (${res.optString("approval_status")})")
+                clearAndReady(eqNameInput, eqAmountInput, eqDateTimeInput)
+                loadEqubData(forceNetwork = true)
             } else {
                 toast(res.optString("error", "Error creating Equb"))
             }
@@ -907,75 +988,161 @@ class MainActivity : Activity() {
     }
 
     private fun registerEqubAbal() {
+        val eqId = abalEqubIdInput.text.toString().trim()
+        val abName = abalNameInput.text.toString().trim()
+        val abPhone = abalPhoneInput.text.toString().trim()
+
         postJson(JSONObject().apply {
             put("action", "register_equb_abal")
-            put("equb_id", abalEqubIdInput.text.toString().trim())
+            put("equb_id", eqId)
             put("requester_phone", currentUserPhone)
-            put("abal_name", abalNameInput.text.toString().trim())
-            put("abal_phone", abalPhoneInput.text.toString().trim())
+            put("abal_name", abName)
+            put("abal_phone", abPhone)
         }) { res ->
             if (res.optBoolean("ok")) {
-                toast("Abal registered! Member ID: ${res.optString("member_id")}")
-                abalNameInput.setText("")
-                abalPhoneInput.setText("")
+                toast("Abal registered! ID: ${res.optString("member_id")} — Ready for next Abal")
+                // Keep Equb ID filled so manager can rapidly add multiple Abals, clear Name & Phone
+                clearAndReady(abalNameInput, abalPhoneInput)
+                loadEqubData(forceNetwork = true)
             } else {
                 toast(res.optString("error", "Could not register Abal"))
             }
         }
     }
 
-    private fun loadEqubData() {
+    private fun loadEqubData(forceNetwork: Boolean = false) {
+        if (!forceNetwork && cachedEqubResponse != null) {
+            renderEqubData(cachedEqubResponse!!)
+        }
         getJson("?action=equb_data&phone=${URLEncoder.encode(currentUserPhone, "UTF-8")}") { res ->
-            equbListContainer.removeAllViews()
-            val groups = res.optJSONArray("groups") ?: JSONArray()
-            val members = res.optJSONArray("members") ?: JSONArray()
-            if (groups.length() == 0) {
-                equbListContainer.addView(TextView(this).apply { text = "No Equb groups linked to $currentUserPhone yet."; setPadding(0, 12, 0, 0) })
-                return@getJson
-            }
-            for (i in 0 until groups.length()) {
-                val g = groups.getJSONObject(i)
-                val eqId = g.optString("equb_id")
-                val card = makeCard("#FFFFFF", "#BBDEFB", dp(12)).apply {
-                    layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 8, 0, 8) }
-                    addView(TextView(this@MainActivity).apply {
-                        text = "[$eqId] ${g.optString("equb_name")} — ${g.optString("amount_birr")} Birr (${g.optString("frequency")})"
-                        setTypeface(null, Typeface.BOLD)
-                        setTextColor(Color.parseColor("#0D47A1"))
-                    })
-                    addView(TextView(this@MainActivity).apply {
-                        text = "Manager: ${g.optString("manager_name")} (${g.optString("manager_phone")}) | Round: ${g.optString("round_num")}"
-                    })
-                    val mList = StringBuilder("Members:\n")
-                    for (j in 0 until members.length()) {
-                        val m = members.getJSONObject(j)
-                        if (m.optString("equb_id").equals(eqId, ignoreCase = true)) {
-                            mList.append(" - ${m.optString("abal_name")} (${m.optString("abal_phone")}) | Won: ${m.optString("has_won")}\n")
-                        }
+            if (!res.optBoolean("ok")) return@getJson
+            cachedEqubResponse = res
+            renderEqubData(res)
+        }
+    }
+
+    private fun renderEqubData(res: JSONObject) {
+        equbListContainer.removeAllViews()
+        val groups = res.optJSONArray("groups") ?: JSONArray()
+        val members = res.optJSONArray("members") ?: JSONArray()
+        val winners = res.optJSONArray("winners") ?: JSONArray()
+
+        if (groups.length() == 0) {
+            equbListContainer.addView(TextView(this).apply {
+                text = "No approved Equb groups linked to $currentUserPhone yet."
+                setPadding(0, 12, 0, 0)
+            })
+            return
+        }
+
+        for (i in 0 until groups.length()) {
+            val g = groups.getJSONObject(i)
+            val eqId = g.optString("equb_id")
+            val card = makeCard("#FFFFFF", "#BBDEFB", dp(12)).apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 8, 0, 8) }
+
+                // Group Header
+                addView(TextView(this@MainActivity).apply {
+                    text = "[$eqId] ${g.optString("equb_name")} — ${g.optString("amount_birr")} Birr (${g.optString("frequency")})"
+                    textSize = 16f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#0D47A1"))
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "Manager: ${g.optString("manager_name")} (${g.optString("manager_phone")}) | Round: ${g.optString("round_num")} | Status: ${g.optString("status")}"
+                    setPadding(0, 2, 0, 8)
+                })
+
+                // 1. All Registered Members List (Visible by Phone)
+                val mList = StringBuilder("📋 All Registered Members:\n")
+                var mCount = 0
+                for (j in 0 until members.length()) {
+                    val m = members.getJSONObject(j)
+                    if (m.optString("equb_id").equals(eqId, ignoreCase = true)) {
+                        mCount++
+                        val wonFlag = m.optString("has_won")
+                        val badge = if (wonFlag.equals("YES", true)) "✅ WON (Round ${m.optString("won_round")})" else "⏳ Waiting"
+                        mList.append("$mCount. ${m.optString("abal_name")} | Phone: ${m.optString("abal_phone")} | ID: ${m.optString("member_id")} | $badge\n")
                     }
-                    addView(TextView(this@MainActivity).apply { text = mList.toString().trim() })
                 }
-                equbListContainer.addView(card)
+                if (mCount == 0) mList.append(" - No Abals added yet.\n")
+
+                addView(TextView(this@MainActivity).apply {
+                    text = mList.toString().trim()
+                    setTextColor(Color.parseColor("#263238"))
+                    setPadding(0, 4, 0, 8)
+                })
+
+                // 2. Posted Winners Board on Screen (Winner Name, Member ID & Phone Number)
+                val wList = StringBuilder("🏆 Posted Winners (Name, ID & Phone):\n")
+                var wCount = 0
+                for (k in 0 until winners.length()) {
+                    val w = winners.getJSONObject(k)
+                    if (w.optString("equb_id").equals(eqId, ignoreCase = true)) {
+                        wCount++
+                        wList.append("• Round ${w.optString("round_num")}: ${w.optString("abal_name")} | ID: ${w.optString("member_id")} | Phone: ${w.optString("abal_phone")} | Pot: ${w.optString("amount_birr")} Birr\n")
+                    }
+                }
+                if (wCount > 0) {
+                    addView(makeCard("#FFF8E1", "#FFD54F", dp(8)).apply {
+                        addView(TextView(this@MainActivity).apply {
+                            text = wList.toString().trim()
+                            setTextColor(Color.parseColor("#E65100"))
+                            setTypeface(null, Typeface.BOLD)
+                        })
+                    })
+                }
             }
+            equbListContainer.addView(card)
         }
     }
 
     private fun shuffleEqubNow() {
+        val eqId = shuffleEqubIdInput.text.toString().trim()
+        if (eqId.isEmpty()) {
+            toast("Enter Equb ID first")
+            return
+        }
         postJson(JSONObject().apply {
             put("action", "shuffle_equb")
-            put("equb_id", shuffleEqubIdInput.text.toString().trim())
+            put("equb_id", eqId)
             put("requester_phone", currentUserPhone)
         }) { res ->
             if (res.optBoolean("ok")) {
                 val w = res.optJSONObject("winner")
-                equbWinnerText.text = "🎉 Winner: ${w?.optString("abal_name")} (${w?.optString("abal_phone")}) — Pot: ${w?.optString("amount_birr")} Birr"
+                equbWinnerText.text = "🎉 WINNER POSTED!\nName: ${w?.optString("abal_name")}\nMember ID: ${w?.optString("member_id")}\nPhone: ${w?.optString("abal_phone")}\nRound: ${w?.optString("round_num")} | Total Pot: ${w?.optString("amount_birr")} Birr"
+                clearAndReady(shuffleEqubIdInput)
+                loadEqubData(forceNetwork = true)
             } else {
                 equbWinnerText.text = res.optString("error", "Shuffle failed")
             }
         }
     }
 
-    // ==================== ADMIN PANEL ====================
+    private fun requestRestartEqub() {
+        val eqId = shuffleEqubIdInput.text.toString().trim()
+        if (eqId.isEmpty()) {
+            toast("Enter Equb ID to restart")
+            return
+        }
+        postJson(JSONObject().apply {
+            put("action", "request_restart_equb")
+            put("equb_id", eqId)
+            put("requester_phone", currentUserPhone)
+        }) { res ->
+            if (res.optBoolean("ok")) {
+                val msg = res.optString("message", "Restart requested! Awaiting Admin approval.")
+                equbWinnerText.text = "🔄 $msg"
+                toast(msg)
+                clearAndReady(shuffleEqubIdInput)
+                loadEqubData(forceNetwork = true)
+            } else {
+                equbWinnerText.text = res.optString("error", "Restart request failed")
+            }
+        }
+    }
+
+    // ==================== ADMIN PANEL (ORDERS, EQUB APPROVALS/RESTARTS, DELETE ITEMS & CUSTOMERS) ====================
     private fun promptAdminUnlock() {
         val input = EditText(this).apply {
             hint = "Enter Admin Secret"
@@ -1005,6 +1172,7 @@ class MainActivity : Activity() {
         getJson("?action=admin_dashboard&secret=${URLEncoder.encode(verifiedAdminSecret, "UTF-8")}&admin_phone=$currentUserPhone") { res ->
             if (!res.optBoolean("ok")) return@getJson
 
+            // Pending Lottery Orders
             pendingOrdersContainer.removeAllViews()
             val orders = res.optJSONArray("orders") ?: JSONArray()
             for (i in 0 until orders.length()) {
@@ -1031,6 +1199,7 @@ class MainActivity : Activity() {
                 })
             }
 
+            // Pending Equbs & Restart Requests
             pendingPostsContainer.removeAllViews()
             val posts = res.optJSONArray("posts") ?: JSONArray()
             for (i in 0 until posts.length()) {
@@ -1042,15 +1211,16 @@ class MainActivity : Activity() {
                     addView(TextView(this@MainActivity).apply { text = "[$pType] ${p.optString("title")}\nBy: ${p.optString("owner")}" })
                     val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
                     row.addView(styledButton("Approve", "#2E7D32") { moderatePost(pType, pId, "APPROVED") }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+                        layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(0, 0, 4, 0) }
                     })
                     row.addView(styledButton("Reject", "#C62828") { moderatePost(pType, pId, "REJECTED") }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+                        layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(4, 0, 0, 0) }
                     })
                     addView(row)
                 })
             }
 
+            // Deletable Lottery & Equb Items
             deletableItemsContainer.removeAllViews()
             val delArr = res.optJSONArray("deletable") ?: JSONArray()
             for (i in 0 until delArr.length()) {
@@ -1071,6 +1241,39 @@ class MainActivity : Activity() {
                     })
                 })
             }
+
+            // Registered Customers (Delete Customer)
+            customersListContainer.removeAllViews()
+            val custArr = res.optJSONArray("customers") ?: JSONArray()
+            for (i in 0 until custArr.length()) {
+                val c = custArr.getJSONObject(i)
+                val cPhone = c.optString("phone")
+                val cName = c.optString("full_name")
+                customersListContainer.addView(makeCard("#FFFFFF", "#B2DFDB", dp(8)).apply {
+                    layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, 6) }
+                    addView(TextView(this@MainActivity).apply {
+                        text = "$cName — Phone: $cPhone (Joined: ${c.optString("created_at")})"
+                        setTypeface(null, Typeface.BOLD)
+                    })
+                    if (normalizePhone(cPhone) != ADMIN_PHONE) {
+                        addView(styledButton("Delete Customer ($cPhone)", "#C62828") {
+                            postJson(JSONObject().apply {
+                                put("action", "delete_customer")
+                                put("secret", verifiedAdminSecret)
+                                put("admin_phone", currentUserPhone)
+                                put("target_phone", cPhone)
+                            }) { r ->
+                                if (r.optBoolean("ok")) {
+                                    toast("Customer $cPhone deleted")
+                                    loadAdminDashboard()
+                                } else {
+                                    toast(r.optString("error", "Delete failed"))
+                                }
+                            }
+                        })
+                    }
+                })
+            }
         }
     }
 
@@ -1082,7 +1285,10 @@ class MainActivity : Activity() {
             put("post_type", type)
             put("target_id", id)
             put("decision", decision)
-        }) { loadAdminDashboard() }
+        }) {
+            toast("Decision saved: $decision")
+            loadAdminDashboard()
+        }
     }
 
     private fun adminAddLotteryItem() {
@@ -1096,8 +1302,8 @@ class MainActivity : Activity() {
             put("item_photos", JSONArray(lotteryItemPhotosList).toString())
         }) { res ->
             if (res.optBoolean("ok")) {
-                toast("Lottery item published! ID: ${res.optInt("id")}")
-                itemTitleInput.setText("")
+                toast("Lottery item published! ID: ${res.optInt("id")} — Ready for next item")
+                clearAndReady(itemTitleInput, itemPriceInput, itemMaxInput)
                 lotteryItemPhotosList.clear()
                 lotteryItemPhotoStrip.removeAllViews()
                 loadAdminDashboard()
@@ -1117,6 +1323,9 @@ class MainActivity : Activity() {
             if (res.optBoolean("ok")) {
                 val w = res.optJSONObject("winner")
                 winnerResultText.text = "🎉 Winner: ${w?.optString("name")} (${w?.optString("phone")}) — Ticket #${w?.optString("ticket")}"
+                clearAndReady(drawItemIdInput)
+                lotteryWinnerPhotoBase64 = ""
+                lotteryWinnerPhotoPreview.visibility = View.GONE
                 loadAdminDashboard()
             } else {
                 winnerResultText.text = res.optString("error", "Draw failed")
@@ -1315,8 +1524,8 @@ class MainActivity : Activity() {
             try {
                 val conn = (URL(SCRIPT_URL + query).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 15000
-                    readTimeout = 15000
+                    connectTimeout = 12000
+                    readTimeout = 12000
                 }
                 val text = conn.inputStream.bufferedReader().use { it.readText() }
                 val obj = JSONObject(text)
@@ -1333,8 +1542,8 @@ class MainActivity : Activity() {
                 val conn = (URL(SCRIPT_URL).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     doOutput = true
-                    connectTimeout = 15000
-                    readTimeout = 15000
+                    connectTimeout = 12000
+                    readTimeout = 12000
                     setRequestProperty("Content-Type", "application/json")
                 }
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
