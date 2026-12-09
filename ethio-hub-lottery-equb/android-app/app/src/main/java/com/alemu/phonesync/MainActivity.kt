@@ -1413,7 +1413,7 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
     }
 
     // ==================== ADMIN CONTROL CENTER ====================
-    private fun promptAdminUnlock() {
+   private fun promptAdminUnlock() {
         val input = styledInput("Admin Secret Passcode", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         AlertDialog.Builder(this)
             .setTitle("Admin Control Center")
@@ -1429,13 +1429,23 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
                             adminScroll.visibility = View.VISIBLE
                             loadAdminDashboard()
                         } else {
-                            toast("Unauthorized Admin secret")
+                            toast(res.optString("error", "Unauthorized Admin secret"))
                         }
                     }
                 }
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun getIgnoredAdminIds(): MutableSet<String> {
+        return prefs.getStringSet("ignored_admin_items", emptySet())?.toMutableSet() ?: mutableSetOf()
+    }
+
+    private fun markAdminItemIgnored(key: String) {
+        val set = getIgnoredAdminIds()
+        set.add(key)
+        prefs.edit().putStringSet("ignored_admin_items", set).apply()
     }
 
     private fun loadAdminDashboard() {
@@ -1458,13 +1468,15 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
 
     private fun renderAdminPendingOrders(orders: JSONArray) {
         pendingOrdersContainer.removeAllViews()
-        if (orders.length() == 0) {
-            pendingOrdersContainer.addView(TextView(this).apply { text = "No pending lottery orders." })
-            return
-        }
+        val ignored = getIgnoredAdminIds()
+        var visibleCount = 0
+
         for (i in 0 until orders.length()) {
             val o = orders.getJSONObject(i)
             val orderId = o.optString("order_id")
+            if (ignored.contains("order_$orderId")) continue
+            visibleCount++
+
             val card = makeCard("#FFFFFF", "#BBDEFB", dp(10)).apply {
                 layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(8)) }
                 addView(TextView(this@MainActivity).apply {
@@ -1475,11 +1487,25 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
                     text = "Buyer: ${o.optString("full_name")} (${o.optString("phone")}) | TX: ${o.optString("tx_id")}"
                     setPadding(0, 4, 0, 6)
                 })
-                addView(styledButton("Approve & Assign Tickets", "#2E7D32") {
+
+                val btnRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+                btnRow.addView(styledButton("Approve / አጽድቅ", "#2E7D32") {
                     approveLotteryOrder(orderId)
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(0, 0, 6, 0) }
                 })
+                btnRow.addView(styledButton("Ignore / እለፍ", "#546E7A") {
+                    ignoreLotteryOrder(orderId, this@apply)
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(6, 0, 0, 0) }
+                })
+                addView(btnRow)
             }
             pendingOrdersContainer.addView(card)
+        }
+
+        if (visibleCount == 0) {
+            pendingOrdersContainer.addView(TextView(this).apply { text = "No pending lottery orders." })
         }
     }
 
@@ -1504,20 +1530,33 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
         }
     }
 
+    private fun ignoreLotteryOrder(orderId: String, cardView: View) {
+        markAdminItemIgnored("order_$orderId")
+        cardView.visibility = View.GONE
+        toast("Order ignored / ታልፏል")
+        thread {
+            val payload = JSONObject().apply {
+                put("action", "ignore_order")
+                put("secret", verifiedAdminSecret)
+                put("admin_phone", currentUserPhone)
+                put("order_id", orderId)
+            }
+            postJson(payload)
+        }
+    }
+
     private fun renderAdminPendingPosts(posts: JSONArray) {
         pendingPostsContainer.removeAllViews()
-        if (posts.length() == 0) {
-            pendingPostsContainer.addView(TextView(this).apply {
-                text = "No pending Equb approvals."
-                setTextColor(Color.parseColor("#607D8B"))
-            })
-            return
-        }
+        val ignored = getIgnoredAdminIds()
+        var visibleCount = 0
 
         for (i in 0 until posts.length()) {
             val post = posts.getJSONObject(i)
             val postType = post.optString("type")
             val targetId = post.optString("id")
+            if (ignored.contains("post_${postType}_$targetId")) continue
+            visibleCount++
+
             val title = post.optString("title")
             val owner = post.optString("owner")
 
@@ -1534,19 +1573,26 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
                 })
 
                 val btnRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-                btnRow.addView(styledButton("Approve", "#2E7D32") {
+                btnRow.addView(styledButton("Approve / አጽድቅ", "#2E7D32") {
                     moderateEqubPost(postType, targetId, "APPROVED")
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(0, 0, 6, 0) }
                 })
-                btnRow.addView(styledButton("Reject", "#C62828") {
-                    moderateEqubPost(postType, targetId, "REJECTED")
+                btnRow.addView(styledButton("Ignore / እለፍ", "#546E7A") {
+                    ignoreEqubPost(postType, targetId, this@apply)
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(6, 0, 0, 0) }
                 })
                 addView(btnRow)
             }
             pendingPostsContainer.addView(card)
+        }
+
+        if (visibleCount == 0) {
+            pendingPostsContainer.addView(TextView(this).apply {
+                text = "No pending Equb approvals."
+                setTextColor(Color.parseColor("#607D8B"))
+            })
         }
     }
 
@@ -1570,6 +1616,23 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
                     toast(res.optString("error", "Moderation failed"))
                 }
             }
+        }
+    }
+
+    private fun ignoreEqubPost(postType: String, targetId: String, cardView: View) {
+        markAdminItemIgnored("post_${postType}_$targetId")
+        cardView.visibility = View.GONE
+        toast("Ignored / ታልፏል")
+        thread {
+            val payload = JSONObject().apply {
+                put("action", "moderate_post")
+                put("secret", verifiedAdminSecret)
+                put("admin_phone", currentUserPhone)
+                put("post_type", postType)
+                put("target_id", targetId)
+                put("decision", "IGNORED")
+            }
+            postJson(payload)
         }
     }
 
@@ -1769,7 +1832,7 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
         return try {
             contentResolver.openInputStream(uri)?.use { stream ->
                 val orig = BitmapFactory.decodeStream(stream) ?: return null
-                val maxDim = 900
+                val maxDim = 720
                 val scale = minOf(maxDim.toFloat() / orig.width, maxDim.toFloat() / orig.height, 1.0f)
                 val scaled = Bitmap.createScaledBitmap(
                     orig,
@@ -1778,7 +1841,7 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
                     true
                 )
                 val baos = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 75, baos)
+                scaled.compress(Bitmap.CompressFormat.JPEG, 65, baos)
                 Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
             }
         } catch (_: Throwable) {
@@ -1876,14 +1939,26 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
     }
 
     // ==================== HELPERS & UI BUILDERS ====================
+    private fun parseSafeJsonResponse(conn: HttpURLConnection): JSONObject {
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+        val text = stream?.bufferedReader()?.use { it.readText() }?.trim().orEmpty()
+        if (text.startsWith("{")) {
+            return JSONObject(text)
+        }
+        return JSONObject().apply {
+            put("ok", false)
+            put("error", "Server returned HTML/non-JSON (HTTP $code). Try fewer/smaller photos or check Apps Script deployment.")
+        }
+    }
+
     private fun getJson(urlStr: String): JSONObject {
         return try {
             val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
                 readTimeout = 15000
             }
-            val text = conn.inputStream.bufferedReader().readText()
-            JSONObject(text)
+            parseSafeJsonResponse(conn)
         } catch (e: Throwable) {
             JSONObject().apply { put("ok", false); put("error", e.message ?: "Network error") }
         }
@@ -1893,14 +1968,13 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
         return try {
             val conn = (URL(SCRIPT_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 20000
-                readTimeout = 20000
+                connectTimeout = 25000
+                readTimeout = 25000
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 doOutput = true
             }
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            val text = conn.inputStream.bufferedReader().readText()
-            JSONObject(text)
+            parseSafeJsonResponse(conn)
         } catch (e: Throwable) {
             JSONObject().apply { put("ok", false); put("error", e.message ?: "Network error") }
         }
