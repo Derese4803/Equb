@@ -62,7 +62,7 @@ function doGet(e) {
     return json({ ok: true });
   }
 
-  // ADMIN: PENDING LOTTERY ORDERS, PENDING EQUBS & ALL DELETABLE ITEMS
+  // ADMIN: PENDING ORDERS, PENDING EQUBS & RESTARTS, DELETABLE ITEMS & CUSTOMERS
   if (action === 'admin_dashboard') {
     if (!isAuthorizedAdmin(p.secret, p.admin_phone)) return json({ ok: false, error: 'Unauthorized' });
     const pendingOrders = getRows('LotteryOrders').filter(r => String(r.status).toUpperCase() === 'PENDING');
@@ -79,11 +79,12 @@ function doGet(e) {
 
     getRows('EqubGroups').forEach(g => {
       const st = String(g.approval_status).toUpperCase();
-      if (st === 'PENDING') {
+      if (st === 'PENDING' || st === 'RESTART_PENDING') {
+        const label = st === 'RESTART_PENDING' ? 'EQUB_RESTART' : 'EQUB';
         pendingPosts.push({
-          type: 'EQUB',
+          type: label,
           id: String(g.equb_id),
-          title: g.equb_name + ' (' + g.amount_birr + ' Birr / ' + g.frequency + ')',
+          title: g.equb_name + ' (' + g.amount_birr + ' Birr / ' + g.frequency + ') [' + st + ']',
           owner: g.manager_name + ' (' + g.manager_phone + ')'
         });
       }
@@ -94,20 +95,28 @@ function doGet(e) {
       });
     });
 
+    const customers = getRows('Users').map(u => ({
+      phone: normalizePhone(u.phone),
+      full_name: String(u.full_name || ''),
+      created_at: String(u.created_at || '')
+    }));
+
     return json({
       ok: true,
       orders: pendingOrders,
       posts: pendingPosts,
-      deletable: allDeletable
+      deletable: allDeletable,
+      customers: customers
     });
   }
 
-  // 2. PRIVATE EQUB DATA
+  // 2. PRIVATE EQUB DATA (GROUPS + ALL MEMBERS + POSTED WINNERS)
   if (action === 'equb_data') {
     const groups = getPrivateEqubsForPhone(reqPhone);
     const allowedIds = groups.map(g => String(g.equb_id).toUpperCase());
     const members = getRows('EqubMembers').filter(m => allowedIds.indexOf(String(m.equb_id).toUpperCase()) !== -1);
-    return json({ ok: true, groups: groups, members: members });
+    const winners = getRows('EqubWinners').filter(w => allowedIds.indexOf(String(w.equb_id).toUpperCase()) !== -1);
+    return json({ ok: true, groups: groups, members: members, winners: winners });
   }
 
   return json({ ok: false, error: 'Unknown action' });
@@ -206,24 +215,30 @@ function doPost(e) {
       return json({ ok: true, user: { phone: normalizePhone(user.phone), full_name: String(user.full_name) } });
     }
 
-    // ==================== C. ADMIN APPROVE / REJECT / DELETE ====================
+    // ==================== C. ADMIN APPROVE / REJECT / DELETE ITEMS & CUSTOMERS ====================
     if (req.action === 'moderate_post') {
       if (!isAuthorizedAdmin(req.secret, req.admin_phone)) return json({ ok: false, error: 'Unauthorized' });
       const postType = String(req.post_type || '').toUpperCase();
-      const targetId = String(req.target_id || '');
+      const targetId = String(req.target_id || '').toUpperCase();
       const decision = String(req.decision || 'APPROVED').toUpperCase();
 
-      if (postType !== 'EQUB') return json({ ok: false, error: 'Invalid post type' });
+      if (postType !== 'EQUB' && postType !== 'EQUB_RESTART') return json({ ok: false, error: 'Invalid post type' });
 
       const sh = getSheet('EqubGroups', []);
       const data = sh.getDataRange().getValues();
       const headers = data[0];
       const idIdx = headers.indexOf('equb_id');
       const stIdx = headers.indexOf('approval_status');
+      const rndIdx = headers.indexOf('round_num');
 
       for (let r = 1; r < data.length; r++) {
-        if (String(data[r][idIdx]) === targetId) {
+        if (String(data[r][idIdx]).toUpperCase() === targetId) {
           sh.getRange(r + 1, stIdx + 1).setValue(decision);
+          // If Admin approves an Equb Restart, reset all members' win flags & round number to 1
+          if (postType === 'EQUB_RESTART' && decision === 'APPROVED') {
+            if (rndIdx !== -1) sh.getRange(r + 1, rndIdx + 1).setValue(1);
+            resetEqubMembersForNewCycle(targetId);
+          }
           return json({ ok: true });
         }
       }
@@ -253,6 +268,26 @@ function doPost(e) {
         }
       }
       return json({ ok: false, error: 'Item not found to delete' });
+    }
+
+    if (req.action === 'delete_customer') {
+      if (!isAuthorizedAdmin(req.secret, req.admin_phone)) return json({ ok: false, error: 'Unauthorized' });
+      const targetPhone = normalizePhone(req.target_phone || '');
+      if (!targetPhone || targetPhone === normalizePhone(ADMIN_PHONE)) {
+        return json({ ok: false, error: 'Cannot delete Admin account' });
+      }
+      const sh = getSheet('Users', []);
+      const data = sh.getDataRange().getValues();
+      const headers = data[0];
+      const phoneIdx = headers.indexOf('phone');
+
+      for (let r = data.length - 1; r >= 1; r--) {
+        if (normalizePhone(data[r][phoneIdx]) === targetPhone) {
+          sh.deleteRow(r + 1);
+          return json({ ok: true });
+        }
+      }
+      return json({ ok: false, error: 'Customer not found' });
     }
 
     // ==================== D. LOTTERY ACTIONS ====================
@@ -382,7 +417,7 @@ function doPost(e) {
       });
     }
 
-    // ==================== E. ONLINE EQUB ====================
+    // ==================== E. ONLINE EQUB (REGISTER, ADD ABAL, SHUFFLE & RESTART) ====================
     if (req.action === 'register_equb_manager') {
       const equbName = String(req.equb_name || '').trim();
       const managerName = String(req.manager_name || '').trim();
@@ -435,7 +470,7 @@ function doPost(e) {
       );
       if (existing) return json({ ok: false, error: 'This Abal is already registered in ' + equbId });
 
-      const memberId = 'MEM-' + Date.now();
+      const memberId = 'MEM-' + (Date.now() % 1000000);
       const row = [memberId, equbId, group.equb_name, abalName, abalPhone, 'NO', '', '', fmt(new Date())];
       const range = sh.getRange(sh.getLastRow() + 1, 1, 1, row.length);
       range.setNumberFormat('@');
@@ -458,6 +493,38 @@ function doPost(e) {
       return json(drawSingleEqubWinner(equbId));
     }
 
+    if (req.action === 'request_restart_equb') {
+      const equbId = String(req.equb_id || '').trim().toUpperCase();
+      const requesterPhone = normalizePhone(req.requester_phone || '');
+      const sh = getSheet('EqubGroups', []);
+      const data = sh.getDataRange().getValues();
+      const headers = data[0];
+      const idIdx = headers.indexOf('equb_id');
+      const mgrIdx = headers.indexOf('manager_phone');
+      const stIdx = headers.indexOf('approval_status');
+      const rndIdx = headers.indexOf('round_num');
+
+      for (let r = 1; r < data.length; r++) {
+        if (String(data[r][idIdx]).toUpperCase() === equbId) {
+          const mgrPhone = normalizePhone(data[r][mgrIdx]);
+          if (mgrPhone !== requesterPhone && requesterPhone !== normalizePhone(ADMIN_PHONE)) {
+            return json({ ok: false, error: 'Only the Equb Manager can request a restart' });
+          }
+          // If Admin himself requests restart, approve immediately; otherwise require Admin approval
+          if (requesterPhone === normalizePhone(ADMIN_PHONE)) {
+            sh.getRange(r + 1, stIdx + 1).setValue('APPROVED');
+            if (rndIdx !== -1) sh.getRange(r + 1, rndIdx + 1).setValue(1);
+            resetEqubMembersForNewCycle(equbId);
+            return json({ ok: true, message: 'Equb ' + equbId + ' restarted immediately!' });
+          } else {
+            sh.getRange(r + 1, stIdx + 1).setValue('RESTART_PENDING');
+            return json({ ok: true, message: 'Restart requested for ' + equbId + '. Waiting for Admin approval.' });
+          }
+        }
+      }
+      return json({ ok: false, error: 'Equb ID not found' });
+    }
+
     return json({ ok: false, error: 'Unknown action' });
   } catch (err) {
     return json({ ok: false, error: String(err) });
@@ -466,11 +533,30 @@ function doPost(e) {
   }
 }
 
+function resetEqubMembersForNewCycle(equbId) {
+  const mSheet = getSheet('EqubMembers', []);
+  const mData = mSheet.getDataRange().getValues();
+  if (mData.length < 2) return;
+  const mHeaders = mData[0];
+  const eqIdx = mHeaders.indexOf('equb_id');
+  const wonIdx = mHeaders.indexOf('has_won');
+  const rndIdx = mHeaders.indexOf('won_round');
+  const atIdx = mHeaders.indexOf('won_at');
+
+  for (let r = 1; r < mData.length; r++) {
+    if (String(mData[r][eqIdx]).toUpperCase() === equbId) {
+      if (wonIdx !== -1) mSheet.getRange(r + 1, wonIdx + 1).setValue('NO');
+      if (rndIdx !== -1) mSheet.getRange(r + 1, rndIdx + 1).setValue('');
+      if (atIdx !== -1) mSheet.getRange(r + 1, atIdx + 1).setValue('');
+    }
+  }
+}
+
 function drawSingleEqubWinner(equbId) {
   const gSheet = getSheet('EqubGroups', []);
   const mSheet = getSheet('EqubMembers', []);
   const wSheet = getSheet('EqubWinners', [
-    'win_id', 'equb_id', 'equb_name', 'round_num', 'abal_name', 'abal_phone', 'amount_birr', 'drawn_at'
+    'win_id', 'equb_id', 'equb_name', 'round_num', 'member_id', 'abal_name', 'abal_phone', 'amount_birr', 'drawn_at'
   ]);
 
   const gData = gSheet.getDataRange().getValues();
@@ -498,6 +584,7 @@ function drawSingleEqubWinner(equbId) {
     if (mEqId === equbId && hasWon !== 'YES') {
       eligible.push({
         rowIdx: r + 1,
+        member_id: String(mData[r][mHeaders.indexOf('member_id')]),
         abal_name: String(mData[r][mHeaders.indexOf('abal_name')]),
         abal_phone: String(mData[r][mHeaders.indexOf('abal_phone')])
       });
@@ -505,7 +592,7 @@ function drawSingleEqubWinner(equbId) {
   }
 
   if (eligible.length === 0) {
-    return { ok: false, error: 'All Abals have already won in this cycle!' };
+    return { ok: false, error: 'All Abals have already won! Tap "Restart Equb Again" to start a new cycle.' };
   }
 
   shuffleArray(eligible);
@@ -521,8 +608,8 @@ function drawSingleEqubWinner(equbId) {
 
   gSheet.getRange(groupRowIdx, gHeaders.indexOf('round_num') + 1).setValue(roundNum + 1);
 
-  const winId = 'WIN-' + Date.now();
-  const winRow = [winId, equbId, groupObj.equb_name, roundNum, picked.abal_name, picked.abal_phone, totalPot, nowStr];
+  const winId = 'WIN-' + (Date.now() % 1000000);
+  const winRow = [winId, equbId, groupObj.equb_name, roundNum, picked.member_id, picked.abal_name, picked.abal_phone, totalPot, nowStr];
   const wRange = wSheet.getRange(wSheet.getLastRow() + 1, 1, 1, winRow.length);
   wRange.setNumberFormat('@');
   wRange.setValues([winRow]);
@@ -530,6 +617,7 @@ function drawSingleEqubWinner(equbId) {
   return {
     ok: true,
     winner: {
+      member_id: picked.member_id,
       abal_name: picked.abal_name,
       abal_phone: picked.abal_phone,
       round_num: roundNum,
