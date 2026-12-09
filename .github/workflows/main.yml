@@ -24,12 +24,20 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
-        working-directory: ./android-app
-        run: gradle assembleDebug --stacktrace
+      - name: Find android-app and Build Debug APK
+        run: |
+          APP_DIR=$(find . -maxdepth 4 -name "settings.gradle.kts" -printf '%h\n' | head -n 1)
+          if [ -z "$APP_DIR" ]; then
+            echo "ERROR: Could not find settings.gradle.kts anywhere in the repo!"
+            find . -maxdepth 4
+            exit 1
+          fi
+          echo "Found Android project at: $APP_DIR"
+          cd "$APP_DIR"
+          gradle assembleDebug --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: EthioHub-Lottery-Equb-debug-apk
-          path: android-app/app/build/outputs/apk/debug/*.apk
+          path: "**/build/outputs/apk/debug/*.apk"
