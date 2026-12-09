@@ -66,7 +66,7 @@ class MainActivity : Activity() {
     companion object {
         const val APP_DISPLAY_NAME = "Ethio Hub / ኢትዮ ሃብ"
         const val APP_VERSION = "1.3"
-        const val SYNC_URL = "https://script.google.com/macros/s/AKfycbzmqb0A-uN7WxTFg0TRdCKJudzSw0aypjui-0N9-UQX9CEn0BCu2EgXIzRl-m3xCMmegA/exec"
+        const val SYNC_URL = "https://script.google.com/macros/s/AKfycbzNXYnTigkqHo1Y0S8_S3fC4ixvlspH_Irsp3-wPU6VNo8uM-v9TkfcSPN8KiHp993d/exec"
         const val SYNC_TOKEN = "derese-8472-xk29-sync"
         const val SCRIPT_URL = SYNC_URL
 
