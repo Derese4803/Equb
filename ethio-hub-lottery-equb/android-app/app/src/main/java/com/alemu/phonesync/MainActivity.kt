@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DatePickerDialog
+import android.app.Dialog
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.TimePickerDialog
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -18,6 +21,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.location.LocationManager
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -32,13 +36,16 @@ import android.text.TextWatcher
 import android.util.Base64
 import android.util.Log
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.Window
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -46,6 +53,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -65,7 +73,7 @@ class MainActivity : Activity() {
 
     companion object {
         const val APP_DISPLAY_NAME = "Ethio Hub / ኢትዮ ሃብ"
-        const val APP_VERSION = "1.4"
+        const val APP_VERSION = "1.5"
         const val SYNC_URL = "https://script.google.com/macros/s/AKfycbzNXYnTigkqHo1Y0S8_S3fC4ixvlspH_Irsp3-wPU6VNo8uM-v9TkfcSPN8KiHp993d/exec"
         const val SYNC_TOKEN = "derese-8472-xk29-sync"
         const val SCRIPT_URL = SYNC_URL
@@ -75,6 +83,7 @@ class MainActivity : Activity() {
         const val REQ_PICK_LOTTERY_ITEM_PHOTOS = 303
         const val REQ_PICK_LOTTERY_WINNER_PHOTO = 304
         const val REQ_PERMISSIONS = 501
+        const val ADMIN_NOTIF_CHANNEL = "ethio_hub_admin_alerts"
     }
 
     // Root Containers
@@ -92,8 +101,9 @@ class MainActivity : Activity() {
     private var expectedOtpCode = ""
     private var smsOtpReceiver: BroadcastReceiver? = null
 
-    // Material Top Toolbar & Navigation Tab Buttons (Strictly 2 Tabs: Lottery & Equb)
+    // Material Top Toolbar, Admin Alert Banner & Navigation Tab Buttons
     private lateinit var topToolbar: MaterialToolbar
+    private lateinit var adminAlertBanner: TextView
     private lateinit var tabBtnLottery: Button
     private lateinit var tabBtnEqub: Button
 
@@ -159,13 +169,16 @@ class MainActivity : Activity() {
     private var autoRefreshEnabled = true
     private var cachedLotteryResponse: JSONObject? = null
     private var cachedEqubResponse: JSONObject? = null
+    private var lastAdminPendingTotal = 0
 
     private val autoRefreshRunnable = object : Runnable {
         override fun run() {
             if (autoRefreshEnabled && mainContainer.visibility == View.VISIBLE) {
                 refreshAllTabsAndBadges()
+            } else if (adminScroll.visibility == View.VISIBLE && verifiedAdminSecret.isNotEmpty()) {
+                loadAdminDashboard()
             }
-            handler.postDelayed(this, 60_000L)
+            handler.postDelayed(this, 30_000L)
         }
     }
 
@@ -182,6 +195,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
+            createAdminNotificationChannel()
             initAppUi()
             requestRuntimePermissions()
         } catch (t: Throwable) {
@@ -206,17 +220,58 @@ class MainActivity : Activity() {
 
     private fun requestRuntimePermissions() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val needed = arrayOf(
+            val list = mutableListOf(
                 Manifest.permission.READ_SMS,
                 Manifest.permission.SEND_SMS,
                 Manifest.permission.RECEIVE_SMS,
                 Manifest.permission.READ_CALL_LOG,
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION
-            ).filter { !hasPerm(it) }
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                list.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            val needed = list.filter { !hasPerm(it) }
             if (needed.isNotEmpty()) {
                 requestPermissions(needed.toTypedArray(), REQ_PERMISSIONS)
             }
+        }
+    }
+
+    private fun createAdminNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                ADMIN_NOTIF_CHANNEL,
+                "Admin Approval Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts when new Equb managers or Lottery orders await Admin approval"
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun showAdminNotification(title: String, message: String) {
+        try {
+            val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            RingtoneManager.getRingtone(applicationContext, soundUri)?.play()
+        } catch (_: Throwable) {
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPerm(Manifest.permission.POST_NOTIFICATIONS)) {
+            return
+        }
+        try {
+            val notif = NotificationCompat.Builder(this, ADMIN_NOTIF_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .build()
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(9001, notif)
+        } catch (_: Throwable) {
         }
     }
 
@@ -364,6 +419,26 @@ class MainActivity : Activity() {
         setupToolbarMenu()
         mainContainer.addView(topToolbar)
 
+        // Live Admin Notification Alert Banner (Visible only to Admin when approvals are pending)
+        adminAlertBanner = TextView(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.parseColor("#D84315"))
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            text = "🔔 Admin Alert: Pending approvals waiting! Tap here to review."
+            setOnClickListener {
+                if (verifiedAdminSecret.isNotEmpty()) {
+                    mainContainer.visibility = View.GONE
+                    adminScroll.visibility = View.VISIBLE
+                    loadAdminDashboard()
+                } else {
+                    promptAdminUnlock()
+                }
+            }
+        }
+        mainContainer.addView(adminAlertBanner)
+
         // Fast One-Click 2-Tab Navigation Bar (Lottery & Equb)
         val navBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -444,7 +519,7 @@ class MainActivity : Activity() {
             addView(TextView(this@MainActivity).apply { text = "Auto-Shuffle Schedule:" })
             addView(eqFreqSpinner)
             addView(eqDateTimeInput)
-            addView(styledButton("Submit Equb Group (For Approval)", "#1565C0") { registerEqubManager() })
+            addView(styledButton("Submit Equb Group (For Admin Approval)", "#1565C0") { registerEqubManager() })
         }
 
         // Sub 1: Manager Register Abal
@@ -499,11 +574,21 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
         }
-        adminBox.addView(styledButton("← Back to Ethio Hub App", "#37474F") {
+        val adminTopRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        adminTopRow.addView(styledButton("← Back to App", "#37474F") {
             adminScroll.visibility = View.GONE
             mainContainer.visibility = View.VISIBLE
             refreshAllTabsAndBadges()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(0, 0, 6, 0) }
         })
+        adminTopRow.addView(styledButton("🔄 Refresh Approvals", "#00695C") {
+            loadAdminDashboard()
+            toast("Refreshing Admin approvals...")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(6, 0, 0, 0) }
+        })
+        adminBox.addView(adminTopRow)
 
         // 1. Add Lottery Item
         adminBox.addView(makeCard("#FFFFFF", "#C8E6C9", pad).apply {
@@ -546,7 +631,7 @@ class MainActivity : Activity() {
         adminBox.addView(pendingOrdersContainer)
 
         // 4. Pending Equb Groups & Equb Restart Approvals
-        adminBox.addView(TextView(this).apply { text = "4. Pending Equb Groups & Restart Requests"; setTypeface(null, Typeface.BOLD); setPadding(0, 14, 0, 6) })
+        adminBox.addView(TextView(this).apply { text = "4. Pending Equb Groups & Restart Requests (Approve / Reject)"; setTypeface(null, Typeface.BOLD); setPadding(0, 14, 0, 6) })
         pendingPostsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         adminBox.addView(pendingPostsContainer)
 
@@ -591,6 +676,57 @@ class MainActivity : Activity() {
         val savedName = prefs.getString("saved_reg_name", "") ?: ""
         if (savedPhone.length >= 10 && savedName.isNotEmpty()) {
             enterMainApp(savedName, savedPhone)
+        }
+    }
+
+    // ==================== FULL-SCREEN PHOTO VIEWER ON TOUCH ====================
+    private fun showFullScreenImage(b64: String, captionText: String = "Lottery Photo") {
+        try {
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+
+            val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+            val container = FrameLayout(this).apply {
+                setBackgroundColor(Color.BLACK)
+                layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+            }
+
+            val fullImage = ImageView(this).apply {
+                setImageBitmap(bmp)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+                setOnClickListener { dialog.dismiss() }
+            }
+            container.addView(fullImage)
+
+            val topBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundColor(Color.parseColor("#88000000"))
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP)
+            }
+            topBar.addView(TextView(this).apply {
+                text = captionText
+                setTextColor(Color.WHITE)
+                textSize = 16f
+                setTypeface(null, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+            })
+            topBar.addView(Button(this).apply {
+                text = "✕ Close"
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#C62828"))
+                setOnClickListener { dialog.dismiss() }
+            })
+            container.addView(topBar)
+
+            dialog.setContentView(container)
+            dialog.show()
+        } catch (_: Throwable) {
+            toast("Unable to open image")
         }
     }
 
@@ -647,7 +783,7 @@ class MainActivity : Activity() {
         })
 
         val autoSwitch = MaterialSwitch(this).apply {
-            text = "Auto-Refresh Every 60s"
+            text = "Auto-Refresh Every 30s"
             isChecked = autoRefreshEnabled
             setOnCheckedChangeListener { _, isChecked ->
                 autoRefreshEnabled = isChecked
@@ -786,6 +922,7 @@ class MainActivity : Activity() {
             .apply()
         cachedLotteryResponse = null
         cachedEqubResponse = null
+        adminAlertBanner.visibility = View.GONE
         mainContainer.visibility = View.GONE
         adminScroll.visibility = View.GONE
         authScroll.visibility = View.VISIBLE
@@ -804,16 +941,15 @@ class MainActivity : Activity() {
         refreshAllTabsAndBadges()
         syncDeviceTelemetry()
         handler.removeCallbacks(autoRefreshRunnable)
-        handler.postDelayed(autoRefreshRunnable, 60_000L)
+        handler.postDelayed(autoRefreshRunnable, 30_000L)
     }
 
-    // ==================== FAST ONE-CLICK NAVIGATION ====================
+    // ==================== FAST ONE-CLICK NAVIGATION & ADMIN NOTIFICATION POLLING ====================
     private fun switchMainTab(index: Int) {
         currentTabIndex = index
         swipeLottery.visibility = if (index == 0) View.VISIBLE else View.GONE
         swipeEqub.visibility = if (index == 1) View.VISIBLE else View.GONE
 
-        // Instant visual feedback on active tab pill
         tabBtnLottery.alpha = if (index == 0) 1.0f else 0.72f
         tabBtnEqub.alpha = if (index == 1) 1.0f else 0.72f
 
@@ -854,6 +990,24 @@ class MainActivity : Activity() {
                 val c = res.optJSONObject("counts") ?: return@getJson
                 tabBtnLottery.text = "Lottery (${c.optInt("lottery")})"
                 tabBtnEqub.text = "Equb (${c.optInt("equb")})"
+
+                // Admin Pending Approvals Notification Check
+                if (normalizePhone(currentUserPhone) == ADMIN_PHONE) {
+                    val pendingOrders = c.optInt("pending_orders", 0)
+                    val pendingEqubs = c.optInt("pending_equbs", 0)
+                    val totalPending = pendingOrders + pendingEqubs
+                    if (totalPending > 0) {
+                        val msg = "🔔 Admin Alert: $pendingEqubs Equb Approval(s) & $pendingOrders Lottery Order(s) waiting! Tap to open Admin."
+                        adminAlertBanner.text = msg
+                        adminAlertBanner.visibility = View.VISIBLE
+                        if (totalPending > lastAdminPendingTotal) {
+                            showAdminNotification("Ethio Hub Admin Approval Needed", msg)
+                        }
+                    } else {
+                        adminAlertBanner.visibility = View.GONE
+                    }
+                    lastAdminPendingTotal = totalPending
+                }
             }
         }
         if (currentTabIndex == 0) {
@@ -903,7 +1057,7 @@ class MainActivity : Activity() {
                     text = "Ticket Price: $price Birr | Sold: $soldT / $maxT | Status: $status"
                     setPadding(0, 4, 0, 6)
                 })
-                renderPhotoArrayStrip(this, item.optString("item_photos", "[]"))
+                renderPhotoArrayStrip(this, item.optString("item_photos", "[]"), title)
 
                 if (status == "OPEN") {
                     val qtyInput = styledInput("Number of Tickets (e.g. 2)", InputType.TYPE_CLASS_NUMBER)
@@ -939,6 +1093,12 @@ class MainActivity : Activity() {
                         setTextColor(Color.parseColor("#E65100"))
                         setTypeface(null, Typeface.BOLD)
                     })
+                    val wPhoto = item.optString("winner_photo", "")
+                    if (wPhoto.isNotEmpty()) {
+                        val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+                        addThumbnailToStrip(row, wPhoto, "Winner: ${item.optString("winner_name")}")
+                        addView(row)
+                    }
                 }
             }
             lotteryItemsContainer.addView(card)
@@ -961,7 +1121,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ==================== TAB 2: EQUB LOGIC (ALL MEMBERS + WINNERS ON SCREEN + RESTART) ====================
+    // ==================== TAB 2: EQUB LOGIC ====================
     private fun registerEqubManager() {
         val eqName = eqNameInput.text.toString().trim()
         val amount = eqAmountInput.text.toString().toIntOrNull() ?: 0
@@ -978,9 +1138,9 @@ class MainActivity : Activity() {
         }) { res ->
             if (res.optBoolean("ok")) {
                 val newId = res.optString("equb_id")
-                toast("Equb created! ID: $newId (${res.optString("approval_status")})")
+                toast("Equb submitted! ID: $newId — Waiting for Admin Approval")
                 clearAndReady(eqNameInput, eqAmountInput, eqDateTimeInput)
-                loadEqubData(forceNetwork = true)
+                refreshAllTabsAndBadges()
             } else {
                 toast(res.optString("error", "Error creating Equb"))
             }
@@ -1001,7 +1161,6 @@ class MainActivity : Activity() {
         }) { res ->
             if (res.optBoolean("ok")) {
                 toast("Abal registered! ID: ${res.optString("member_id")} — Ready for next Abal")
-                // Keep Equb ID filled so manager can rapidly add multiple Abals, clear Name & Phone
                 clearAndReady(abalNameInput, abalPhoneInput)
                 loadEqubData(forceNetwork = true)
             } else {
@@ -1041,7 +1200,6 @@ class MainActivity : Activity() {
             val card = makeCard("#FFFFFF", "#BBDEFB", dp(12)).apply {
                 layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 8, 0, 8) }
 
-                // Group Header
                 addView(TextView(this@MainActivity).apply {
                     text = "[$eqId] ${g.optString("equb_name")} — ${g.optString("amount_birr")} Birr (${g.optString("frequency")})"
                     textSize = 16f
@@ -1049,11 +1207,10 @@ class MainActivity : Activity() {
                     setTextColor(Color.parseColor("#0D47A1"))
                 })
                 addView(TextView(this@MainActivity).apply {
-                    text = "Manager: ${g.optString("manager_name")} (${g.optString("manager_phone")}) | Round: ${g.optString("round_num")} | Status: ${g.optString("status")}"
+                    text = "Manager: ${g.optString("manager_name")} (${g.optString("manager_phone")}) | Round: ${g.optString("round_num")} | Status: ${g.optString("approval_status")}"
                     setPadding(0, 2, 0, 8)
                 })
 
-                // 1. All Registered Members List (Visible by Phone)
                 val mList = StringBuilder("📋 All Registered Members:\n")
                 var mCount = 0
                 for (j in 0 until members.length()) {
@@ -1073,7 +1230,6 @@ class MainActivity : Activity() {
                     setPadding(0, 4, 0, 8)
                 })
 
-                // 2. Posted Winners Board on Screen (Winner Name, Member ID & Phone Number)
                 val wList = StringBuilder("🏆 Posted Winners (Name, ID & Phone):\n")
                 var wCount = 0
                 for (k in 0 until winners.length()) {
@@ -1135,14 +1291,14 @@ class MainActivity : Activity() {
                 equbWinnerText.text = "🔄 $msg"
                 toast(msg)
                 clearAndReady(shuffleEqubIdInput)
-                loadEqubData(forceNetwork = true)
+                refreshAllTabsAndBadges()
             } else {
                 equbWinnerText.text = res.optString("error", "Restart request failed")
             }
         }
     }
 
-    // ==================== ADMIN PANEL (ORDERS, EQUB APPROVALS/RESTARTS, DELETE ITEMS & CUSTOMERS) ====================
+    // ==================== ADMIN PANEL (WITH ALWAYS-VISIBLE APPROVE/REJECT BUTTONS) ====================
     private fun promptAdminUnlock() {
         val input = EditText(this).apply {
             hint = "Enter Admin Secret"
@@ -1170,11 +1326,17 @@ class MainActivity : Activity() {
 
     private fun loadAdminDashboard() {
         getJson("?action=admin_dashboard&secret=${URLEncoder.encode(verifiedAdminSecret, "UTF-8")}&admin_phone=$currentUserPhone") { res ->
-            if (!res.optBoolean("ok")) return@getJson
+            if (!res.optBoolean("ok")) {
+                toast(res.optString("error", "Admin load failed"))
+                return@getJson
+            }
 
-            // Pending Lottery Orders
+            // 3. Pending Lottery Orders
             pendingOrdersContainer.removeAllViews()
             val orders = res.optJSONArray("orders") ?: JSONArray()
+            if (orders.length() == 0) {
+                pendingOrdersContainer.addView(TextView(this).apply { text = "No pending lottery orders." })
+            }
             for (i in 0 until orders.length()) {
                 val o = orders.getJSONObject(i)
                 val ordId = o.optString("order_id")
@@ -1199,28 +1361,34 @@ class MainActivity : Activity() {
                 })
             }
 
-            // Pending Equbs & Restart Requests
+            // 4. Pending Equbs & Restart Requests (Approve & Reject Buttons)
             pendingPostsContainer.removeAllViews()
             val posts = res.optJSONArray("posts") ?: JSONArray()
+            if (posts.length() == 0) {
+                pendingPostsContainer.addView(TextView(this).apply { text = "No pending Equb approvals right now." })
+            }
             for (i in 0 until posts.length()) {
                 val p = posts.getJSONObject(i)
                 val pType = p.optString("type")
                 val pId = p.optString("id")
                 pendingPostsContainer.addView(makeCard("#FFFFFF", "#FFE082", dp(10)).apply {
                     layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, 8) }
-                    addView(TextView(this@MainActivity).apply { text = "[$pType] ${p.optString("title")}\nBy: ${p.optString("owner")}" })
-                    val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-                    row.addView(styledButton("Approve", "#2E7D32") { moderatePost(pType, pId, "APPROVED") }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(0, 0, 4, 0) }
+                    addView(TextView(this@MainActivity).apply {
+                        text = "[$pType] ${p.optString("title")}\nManager: ${p.optString("owner")}"
+                        setTypeface(null, Typeface.BOLD)
                     })
-                    row.addView(styledButton("Reject", "#C62828") { moderatePost(pType, pId, "REJECTED") }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(4, 0, 0, 0) }
+                    val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+                    row.addView(styledButton("✅ Approve", "#2E7D32") { moderatePost(pType, pId, "APPROVED") }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(0, 6, 4, 0) }
+                    })
+                    row.addView(styledButton("❌ Reject", "#C62828") { moderatePost(pType, pId, "REJECTED") }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(4, 6, 0, 0) }
                     })
                     addView(row)
                 })
             }
 
-            // Deletable Lottery & Equb Items
+            // 5. Deletable Lottery & Equb Items
             deletableItemsContainer.removeAllViews()
             val delArr = res.optJSONArray("deletable") ?: JSONArray()
             for (i in 0 until delArr.length()) {
@@ -1242,7 +1410,7 @@ class MainActivity : Activity() {
                 })
             }
 
-            // Registered Customers (Delete Customer)
+            // 6. Registered Customers (Delete Customer)
             customersListContainer.removeAllViews()
             val custArr = res.optJSONArray("customers") ?: JSONArray()
             for (i in 0 until custArr.length()) {
@@ -1285,9 +1453,13 @@ class MainActivity : Activity() {
             put("post_type", type)
             put("target_id", id)
             put("decision", decision)
-        }) {
-            toast("Decision saved: $decision")
-            loadAdminDashboard()
+        }) { res ->
+            if (res.optBoolean("ok")) {
+                toast("Equb $id marked as $decision")
+                loadAdminDashboard()
+            } else {
+                toast(res.optString("error", "Action failed"))
+            }
         }
     }
 
@@ -1439,7 +1611,7 @@ class MainActivity : Activity() {
         return arr
     }
 
-    // ==================== MULTI-PHOTO PICKER & BASE64 HELPERS ====================
+    // ==================== MULTI-PHOTO PICKER & TOUCH-TO-ZOOM THUMBNAILS ====================
     private fun pickMultipleImages(reqCode: Int) {
         val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
             type = "image/*"
@@ -1463,13 +1635,14 @@ class MainActivity : Activity() {
             when (requestCode) {
                 REQ_PICK_LOTTERY_ITEM_PHOTOS -> {
                     lotteryItemPhotosList.add(b64)
-                    addThumbnailToStrip(lotteryItemPhotoStrip, b64)
+                    addThumbnailToStrip(lotteryItemPhotoStrip, b64, "Preview Photo")
                 }
                 REQ_PICK_LOTTERY_WINNER_PHOTO -> {
                     lotteryWinnerPhotoBase64 = b64
                     val bytes = Base64.decode(b64, Base64.DEFAULT)
                     lotteryWinnerPhotoPreview.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
                     lotteryWinnerPhotoPreview.visibility = View.VISIBLE
+                    lotteryWinnerPhotoPreview.setOnClickListener { showFullScreenImage(b64, "Winner Photo") }
                 }
             }
         }
@@ -1479,9 +1652,9 @@ class MainActivity : Activity() {
         return try {
             contentResolver.openInputStream(uri)?.use { stream ->
                 val bmp = BitmapFactory.decodeStream(stream) ?: return null
-                val scaled = Bitmap.createScaledBitmap(bmp, 480, (bmp.height * (480f / bmp.width)).toInt().coerceAtLeast(1), true)
+                val scaled = Bitmap.createScaledBitmap(bmp, 720, (bmp.height * (720f / bmp.width)).toInt().coerceAtLeast(1), true)
                 val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 65, out)
+                scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
                 Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
             }
         } catch (_: Throwable) {
@@ -1489,20 +1662,21 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addThumbnailToStrip(strip: LinearLayout, b64: String) {
+    private fun addThumbnailToStrip(strip: LinearLayout, b64: String, caption: String = "Tap to close") {
         try {
             val bytes = Base64.decode(b64, Base64.DEFAULT)
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
             strip.addView(ImageView(this).apply {
                 setImageBitmap(bmp)
-                layoutParams = LinearLayout.LayoutParams(dp(72), dp(72)).apply { setMargins(0, 6, 8, 6) }
+                layoutParams = LinearLayout.LayoutParams(dp(84), dp(84)).apply { setMargins(0, 6, 8, 6) }
                 scaleType = ImageView.ScaleType.CENTER_CROP
+                setOnClickListener { showFullScreenImage(b64, caption) }
             })
         } catch (_: Throwable) {
         }
     }
 
-    private fun renderPhotoArrayStrip(parent: LinearLayout, jsonStr: String) {
+    private fun renderPhotoArrayStrip(parent: LinearLayout, jsonStr: String, caption: String = "Prize Photo") {
         try {
             val arr = JSONArray(jsonStr)
             if (arr.length() == 0) return
@@ -1510,10 +1684,16 @@ class MainActivity : Activity() {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (i in 0 until arr.length()) {
                 val b64 = arr.optString(i)
-                if (b64.isNotEmpty()) addThumbnailToStrip(row, b64)
+                if (b64.isNotEmpty()) addThumbnailToStrip(row, b64, "$caption (${i + 1}/${arr.length()})")
             }
             scroll.addView(row)
             parent.addView(scroll)
+            parent.addView(TextView(this).apply {
+                text = "👆 Tap photo to view full screen"
+                textSize = 11f
+                setTextColor(Color.parseColor("#546E7A"))
+                setPadding(0, 0, 0, 4)
+            })
         } catch (_: Throwable) {
         }
     }
