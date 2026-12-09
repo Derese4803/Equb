@@ -1438,7 +1438,7 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
             .show()
     }
 
-    private fun getIgnoredAdminIds(): MutableSet<String> {
+private fun getIgnoredAdminIds(): MutableSet<String> {
         val sp = getSharedPreferences("ethio_hub_prefs", Context.MODE_PRIVATE)
         return sp.getStringSet("ignored_admin_items", emptySet())?.toMutableSet() ?: mutableSetOf()
     }
@@ -1467,35 +1467,7 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
             }
         }
     }
-    private fun getIgnoredAdminIds(): MutableSet<String> {
-        val sp = getSharedPreferences("ethio_hub_prefs", Context.MODE_PRIVATE)
-        return sp.getStringSet("ignored_admin_items", emptySet())?.toMutableSet() ?: mutableSetOf()
-    }
 
-    private fun markAdminItemIgnored(key: String) {
-        val sp = getSharedPreferences("ethio_hub_prefs", Context.MODE_PRIVATE)
-        val set = getIgnoredAdminIds()
-        set.add(key)
-        sp.edit().putStringSet("ignored_admin_items", set).apply()
-    }
-
-    private fun loadAdminDashboard() {
-        if (verifiedAdminSecret.isEmpty()) return
-        thread {
-            val url = "$SCRIPT_URL?action=admin_dashboard&secret=${enc(verifiedAdminSecret)}&admin_phone=${enc(currentUserPhone)}"
-            val res = getJson(url)
-            handler.post {
-                if (!res.optBoolean("ok")) {
-                    toast("Admin load error: ${res.optString("error")}")
-                    return@post
-                }
-                renderAdminPendingOrders(res.optJSONArray("orders") ?: JSONArray())
-                renderAdminPendingPosts(res.optJSONArray("posts") ?: JSONArray())
-                renderAdminDeletableItems(res.optJSONArray("deletable") ?: JSONArray())
-                renderAdminCustomers(res.optJSONArray("customers") ?: JSONArray())
-            }
-        }
-    }
     private fun renderAdminPendingOrders(orders: JSONArray) {
         pendingOrdersContainer.removeAllViews()
         val ignored = getIgnoredAdminIds()
@@ -1538,7 +1510,6 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
             pendingOrdersContainer.addView(TextView(this).apply { text = "No pending lottery orders." })
         }
     }
-
     private fun approveLotteryOrder(orderId: String) {
         thread {
             val payload = JSONObject().apply {
