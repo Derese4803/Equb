@@ -279,7 +279,7 @@ class MainActivity : Activity() {
             .putString("sync_token", SYNC_TOKEN)
             .apply()
 
-        autoRefreshEnabled = prefs.getBoolean("auto_refresh", true)
+     autoRefreshEnabled = prefs.getBoolean("auto_refresh", true)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -293,6 +293,14 @@ class MainActivity : Activity() {
             setPadding(pad, pad * 2, pad, pad)
         }
         val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.adey_abeba)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = LinearLayout.LayoutParams(dp(120), dp(120)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setMargins(0, 0, 0, dp(10))
+                }
+            })
             addView(TextView(this@MainActivity).apply {
                 text = APP_DISPLAY_NAME
                 textSize = 24f
@@ -304,7 +312,6 @@ class MainActivity : Activity() {
                 setTextColor(Color.parseColor("#455A64"))
                 setPadding(0, 6, 0, pad)
             })
-
             addView(TextView(this@MainActivity).apply { text = "Full Name / ሙሉ ስም:"; setTypeface(null, Typeface.BOLD) })
             authNameInput = styledInput("Abebe Kebede", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PERSON_NAME).apply {
                 setText(prefs.getString("saved_reg_name", ""))
