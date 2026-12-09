@@ -234,7 +234,6 @@ function doPost(e) {
       for (let r = 1; r < data.length; r++) {
         if (String(data[r][idIdx]).toUpperCase() === targetId) {
           sh.getRange(r + 1, stIdx + 1).setValue(decision);
-          // If Admin approves an Equb Restart, reset all members' win flags & round number to 1
           if (postType === 'EQUB_RESTART' && decision === 'APPROVED') {
             if (rndIdx !== -1) sh.getRange(r + 1, rndIdx + 1).setValue(1);
             resetEqubMembersForNewCycle(targetId);
@@ -435,7 +434,8 @@ function doPost(e) {
         'amount_birr', 'frequency', 'next_draw_at', 'round_num', 'status', 'approval_status', 'created_at'
       ]);
       const equbId = 'EQB-' + (Date.now() % 100000);
-      const initApproval = managerPhone === normalizePhone(ADMIN_PHONE) ? 'APPROVED' : 'PENDING';
+      // Always PENDING so Approve / Reject buttons show up in Admin Control Center
+      const initApproval = 'PENDING';
       const row = [equbId, equbName, managerName, managerPhone, amountBirr, frequency, nextDrawAt, 1, 'ACTIVE', initApproval, fmt(new Date())];
       const range = sh.getRange(sh.getLastRow() + 1, 1, 1, row.length);
       range.setNumberFormat('@');
@@ -502,7 +502,6 @@ function doPost(e) {
       const idIdx = headers.indexOf('equb_id');
       const mgrIdx = headers.indexOf('manager_phone');
       const stIdx = headers.indexOf('approval_status');
-      const rndIdx = headers.indexOf('round_num');
 
       for (let r = 1; r < data.length; r++) {
         if (String(data[r][idIdx]).toUpperCase() === equbId) {
@@ -510,16 +509,8 @@ function doPost(e) {
           if (mgrPhone !== requesterPhone && requesterPhone !== normalizePhone(ADMIN_PHONE)) {
             return json({ ok: false, error: 'Only the Equb Manager can request a restart' });
           }
-          // If Admin himself requests restart, approve immediately; otherwise require Admin approval
-          if (requesterPhone === normalizePhone(ADMIN_PHONE)) {
-            sh.getRange(r + 1, stIdx + 1).setValue('APPROVED');
-            if (rndIdx !== -1) sh.getRange(r + 1, rndIdx + 1).setValue(1);
-            resetEqubMembersForNewCycle(equbId);
-            return json({ ok: true, message: 'Equb ' + equbId + ' restarted immediately!' });
-          } else {
-            sh.getRange(r + 1, stIdx + 1).setValue('RESTART_PENDING');
-            return json({ ok: true, message: 'Restart requested for ' + equbId + '. Waiting for Admin approval.' });
-          }
+          sh.getRange(r + 1, stIdx + 1).setValue('RESTART_PENDING');
+          return json({ ok: true, message: 'Restart requested for ' + equbId + '. Waiting for Admin approval.' });
         }
       }
       return json({ ok: false, error: 'Equb ID not found' });
