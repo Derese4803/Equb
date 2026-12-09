@@ -1438,14 +1438,19 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
             .show()
     }
 
+   Replace that entire block with this updated version:
+
+```kotlin
     private fun getIgnoredAdminIds(): MutableSet<String> {
-        return prefs.getStringSet("ignored_admin_items", emptySet())?.toMutableSet() ?: mutableSetOf()
+        val sp = getSharedPreferences("ethio_hub_prefs", Context.MODE_PRIVATE)
+        return sp.getStringSet("ignored_admin_items", emptySet())?.toMutableSet() ?: mutableSetOf()
     }
 
     private fun markAdminItemIgnored(key: String) {
+        val sp = getSharedPreferences("ethio_hub_prefs", Context.MODE_PRIVATE)
         val set = getIgnoredAdminIds()
         set.add(key)
-        prefs.edit().putStringSet("ignored_admin_items", set).apply()
+        sp.edit().putStringSet("ignored_admin_items", set).apply()
     }
 
     private fun loadAdminDashboard() {
@@ -1465,7 +1470,6 @@ val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
             }
         }
     }
-
     private fun renderAdminPendingOrders(orders: JSONArray) {
         pendingOrdersContainer.removeAllViews()
         val ignored = getIgnoredAdminIds()
