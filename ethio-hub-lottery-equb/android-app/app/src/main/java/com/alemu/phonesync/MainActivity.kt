@@ -292,23 +292,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad * 2, pad, pad)
         }
-      val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
-            addView(ImageView(this@MainActivity).apply {
-                try {
-                    val fileName = listOf("adey_abeba.jpeg", "adey_abeba.jpg", "adey_abeba.png")
-                        .firstOrNull { name -> assets.list("")?.contains(name) == true }
-                    if (fileName != null) {
-                        assets.open(fileName).use { stream ->
-                            setImageBitmap(BitmapFactory.decodeStream(stream))
-                        }
-                    }
-                } catch (_: Throwable) {
-                }
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                layoutParams = LinearLayout.LayoutParams(dp(120), dp(120)).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    setMargins(0, 0, 0, dp(10))
-                }
+    val authCard = makeCard("#FFFFFF", "#BBDEFB", pad).apply {
+            addView(TextView(this@MainActivity).apply {
+                text = APP_DISPLAY_NAME
+                textSize = 24f
+                setTextColor(Color.parseColor("#0D47A1"))
+                setTypeface(null, Typeface.BOLD)
             })
             addView(TextView(this@MainActivity).apply {
                 text = APP_DISPLAY_NAME
